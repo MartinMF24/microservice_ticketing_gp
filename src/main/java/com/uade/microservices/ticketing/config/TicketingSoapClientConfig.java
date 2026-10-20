@@ -34,12 +34,16 @@ public class TicketingSoapClientConfig {
             log.info("Inicializando cliente JAX-WS con WSDL: {}", configuredWsdl);
             URL wsdlUrl = URI.create(configuredWsdl).toURL();
             service = new F1TicketingSoapPortService(wsdlUrl);
-        } catch (Exception ex) {
-            log.warn("No se pudo conectar al WSDL remoto '{}' durante el arranque ({}). Usando WSDL local empaquetado.",
+        } catch (Throwable ex) {
+            log.warn("No se pudo inicializar con el WSDL remoto '{}' durante el arranque ({}). Usando WSDL local empaquetado.",
                     configuredWsdl, ex.getMessage());
             URL localWsdl = getClass().getClassLoader().getResource("wsdl/ticketing.wsdl");
             if (localWsdl != null) {
-                service = new F1TicketingSoapPortService(localWsdl);
+                try {
+                    service = new F1TicketingSoapPortService(localWsdl);
+                } catch (Throwable t) {
+                    service = new F1TicketingSoapPortService();
+                }
             } else {
                 service = new F1TicketingSoapPortService();
             }

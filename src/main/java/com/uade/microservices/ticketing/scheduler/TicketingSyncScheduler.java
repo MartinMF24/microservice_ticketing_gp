@@ -11,9 +11,10 @@ import org.springframework.stereotype.Component;
 /**
  * Programador de tareas periódicas (CRON) para la sincronización automática de entradas y stock.
  * Se ejecuta automáticamente una vez al día según la expresión cron configurada.
+ * Permanece inactivo por defecto (matchIfMissing = false) para evitar ejecuciones automáticas no deseadas.
  */
 @Component
-@ConditionalOnProperty(name = "ticketing.sync.cron.enabled", havingValue = "true", matchIfMissing = true)
+@ConditionalOnProperty(name = "ticketing.sync.cron.enabled", havingValue = "true", matchIfMissing = false)
 public class TicketingSyncScheduler {
 
     private static final Logger log = LoggerFactory.getLogger(TicketingSyncScheduler.class);
@@ -42,4 +43,3 @@ public class TicketingSyncScheduler {
         }
     }
 }
-
