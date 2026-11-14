@@ -20,15 +20,18 @@ public class TicketingSoapProperties {
      */
     private String endpointUrl = "http://localhost:8080/ws/ticketing";
 
-    /**
-     * Timeout de conexión en milisegundos.
-     */
-    private int connectTimeout = 10000;
+    public static final int MAX_TIMEOUT_MS = 5000;
+    public static final int MIN_TIMEOUT_MS = 500;
 
     /**
-     * Timeout de lectura en milisegundos.
+     * Timeout de conexión en milisegundos (máximo 5000 ms).
      */
-    private int readTimeout = 20000;
+    private int connectTimeout = 4000;
+
+    /**
+     * Timeout de lectura en milisegundos (máximo 5000 ms).
+     */
+    private int readTimeout = 5000;
 
     /**
      * Habilita el mecanismo de fallback con el catálogo interno en caso de indisponibilidad del servicio SOAP.
@@ -56,7 +59,11 @@ public class TicketingSoapProperties {
     }
 
     public void setConnectTimeout(int connectTimeout) {
-        this.connectTimeout = connectTimeout;
+        if (connectTimeout <= 0) {
+            this.connectTimeout = 4000;
+        } else {
+            this.connectTimeout = Math.min(Math.max(connectTimeout, MIN_TIMEOUT_MS), MAX_TIMEOUT_MS);
+        }
     }
 
     public int getReadTimeout() {
@@ -64,7 +71,11 @@ public class TicketingSoapProperties {
     }
 
     public void setReadTimeout(int readTimeout) {
-        this.readTimeout = readTimeout;
+        if (readTimeout <= 0) {
+            this.readTimeout = MAX_TIMEOUT_MS;
+        } else {
+            this.readTimeout = Math.min(Math.max(readTimeout, MIN_TIMEOUT_MS), MAX_TIMEOUT_MS);
+        }
     }
 
     public boolean isFallbackEnabled() {

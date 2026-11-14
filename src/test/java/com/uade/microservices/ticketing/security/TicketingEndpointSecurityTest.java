@@ -342,6 +342,108 @@ class TicketingEndpointSecurityTest {
                 .andExpect(jsonPath("$.success").value(false))
                 .andExpect(jsonPath("$.message", not(containsString("internal-soap-host"))))
                 .andExpect(jsonPath("$.message", not(containsString("TICKETING_WSDL_URL"))))
-                .andExpect(jsonPath("$.message").value("Error de comunicación con el servicio externo de ticketing."));
+                .andExpect(jsonPath("$.message").value("Error de comunicación con el servicio externo de ticketing."))
+                .andExpect(jsonPath("$.type").value("urn:problem-type:502"))
+                .andExpect(jsonPath("$.title").value("Bad Gateway"))
+                .andExpect(jsonPath("$.status").value(502))
+                .andExpect(jsonPath("$.detail").value("Error de comunicación con el servicio externo de ticketing."))
+                .andExpect(jsonPath("$.instance").value("/api/microservicios/sync-tickets/F1-2026-MAD"));
+    }
+
+    // =========================================================================
+    // 5. Autorización a Nivel de Función - BFLA (403 Forbidden)
+    // =========================================================================
+
+    @Test
+    @DisplayName("OWASP API5 (BFLA): Endpoints administrativos de sincronización deben rechazar rol USER/CLIENT con 403 Forbidden")
+    void adminSyncEndpoints_WithNonAdminRoleHeader_ShouldReturn403() throws Exception {
+        securityProperties.setApiKeyEnabled(true);
+
+        mockMvc.perform(post("/api/microservicios/sync-tickets/all")
+                        .header("X-API-Key", TEST_API_KEY)
+                        .header("X-User-Role", "USER"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.status").value(403))
+                .andExpect(jsonPath("$.title").value("Forbidden"))
+                .andExpect(jsonPath("$.type").value("urn:problem-type:403"))
+                .andExpect(jsonPath("$.instance").value("/api/microservicios/sync-tickets/all"));
+
+        mockMvc.perform(post("/api/microservicios/sync-tickets/F1-2026-MAD")
+                        .header("X-API-Key", TEST_API_KEY)
+                        .header("X-User-Role", "CUSTOMER"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.status").value(403))
+                .andExpect(jsonPath("$.title").value("Forbidden"));
+
+        verify(syncService, never()).syncAllTickets();
+        verify(syncService, never()).syncTicketsByEvent(anyString());
+    }
+
+    @Test
+    @DisplayName("OWASP API5 (BFLA): Cuando adminApiKey está configurada, la apiKey estándar de cliente no puede ejecutar sync (403 Forbidden)")
+    void adminSyncEndpoints_WithClientKeyInsteadOfAdminKey_ShouldReturn403() throws Exception {
+        String adminKey = "admin-master-f1-sync-key-2026";
+        securityProperties.setApiKeyEnabled(true);
+        securityProperties.setAdminApiKey(adminKey);
+
+        when(syncService.syncAllTickets()).thenReturn(
+                new TicketingSyncAllSummaryDto(19, 19, 0, 76, 50, 26, OffsetDateTime.now(), List.of())
+        );
+
+        // Cliente estándar intenta ejecutar sincronización administrativa -> 403 Forbidden
+        mockMvc.perform(post("/api/microservicios/sync-tickets/all")
+                        .header("X-API-Key", TEST_API_KEY))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.status").value(403))
+                .andExpect(jsonPath("$.title").value("Forbidden"));
+
+        verify(syncService, never()).syncAllTickets();
+
+        // Administrador con clave administrativa -> 200 OK
+        mockMvc.perform(post("/api/microservicios/sync-tickets/all")
+                        .header("X-API-Key", adminKey))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true));
+    }
+
+    // =========================================================================
+    // 6. Rate Limiting (429 Too Many Requests) y Problem Details (RFC 9457)
+    // =========================================================================
+
+    @Test
+    @DisplayName("OWASP API4: Debe bloquear ráfagas excesivas con 429 Too Many Requests y cabecera Retry-After")
+    void rateLimiting_WhenExceedingMaxRequests_ShouldReturn429WithRetryAfter() throws Exception {
+        securityProperties.setRateLimitEnabled(true);
+        securityProperties.setMaxRequestsPerWindow(3);
+        securityProperties.setRateLimitWindowSeconds(45);
+
+        when(reservationService.reservar(eq(ID_ENTRADA_MOCK), eq(1))).thenReturn(
+                new ReservaEntradaResponseDto("TKT-300", ID_ENTRADA_MOCK, ID_EVENTO_MOCK, "F1-2026-MAD",
+                        "Madrid", "Tribuna Principal", "VIP", 1, new BigDecimal("1000.00"),
+                        new BigDecimal("1000.00"), "SUCCESS", "OK", OffsetDateTime.now())
+        );
+
+        String body = "{\"idEntrada\":\"55555555-0000-4000-8000-000000000003\",\"cantidad\":1}";
+
+        for (int i = 0; i < 3; i++) {
+            mockMvc.perform(post("/api/microservicios/tickets/reservar")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(body))
+                    .andExpect(status().isOk());
+        }
+
+        mockMvc.perform(post("/api/microservicios/tickets/reservar")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(header().string("Retry-After", "45"))
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.status").value(429))
+                .andExpect(jsonPath("$.title").value("Too Many Requests"))
+                .andExpect(jsonPath("$.type").value("urn:problem-type:429"))
+                .andExpect(jsonPath("$.instance").value("/api/microservicios/tickets/reservar"));
     }
 }

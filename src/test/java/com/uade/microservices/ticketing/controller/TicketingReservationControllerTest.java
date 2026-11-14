@@ -275,6 +275,181 @@ class TicketingReservationControllerTest {
                         .contentType(MediaType.TEXT_PLAIN)
                         .content("idEntrada=55555555-0000-4000-8000-000000000003&cantidad=2"))
                 .andExpect(status().isUnsupportedMediaType())
-                .andExpect(jsonPath("$.success").value(false));
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.status").value(415))
+                .andExpect(jsonPath("$.title").value("Unsupported Media Type"))
+                .andExpect(jsonPath("$.type").value("urn:problem-type:415"))
+                .andExpect(jsonPath("$.instance").value("/api/microservicios/tickets/reservar"));
+    }
+
+    @Test
+    @DisplayName("Idempotencia: Reintentos con la misma Idempotency-Key y mismo payload retornan 200 OK sin duplicar reserva en SOAP")
+    void reservarEntradas_ConMismaIdempotencyKeyYMismoPayload_NoDuplicaLlamadaSoap() throws Exception {
+        ReservaEntradaResponseDto dto = new ReservaEntradaResponseDto(
+                "TKT-IDEM-001",
+                idEntradaMock,
+                idEventoMock,
+                "F1-2026-MAD",
+                "Madrid",
+                "Paddock Club Madrid",
+                "VIP",
+                2,
+                new BigDecimal("3500.00"),
+                new BigDecimal("7000.00"),
+                "SUCCESS",
+                "Reserva confirmada",
+                OffsetDateTime.now()
+        );
+
+        when(reservationService.reservar(eq(idEntradaMock), eq(2))).thenReturn(dto);
+
+        String jsonPayload = """
+                {
+                    "idEntrada": "55555555-0000-4000-8000-000000000003",
+                    "cantidad": 2
+                }
+                """;
+
+        // Primera llamada
+        mockMvc.perform(post("/api/microservicios/tickets/reservar")
+                        .header("Idempotency-Key", "idem-key-2026-0001")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(jsonPayload))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.codigoConfirmacion").value("TKT-IDEM-001"));
+
+        // Segunda llamada idéntica (reintento de red)
+        mockMvc.perform(post("/api/microservicios/tickets/reservar")
+                        .header("Idempotency-Key", "idem-key-2026-0001")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(jsonPayload))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.codigoConfirmacion").value("TKT-IDEM-001"));
+
+        // El servicio SOAP de negocio solo fue invocado 1 vez
+        verify(reservationService, org.mockito.Mockito.times(1)).reservar(eq(idEntradaMock), eq(2));
+    }
+
+    @Test
+    @DisplayName("Idempotencia (409 Conflict): Reutilizar la misma Idempotency-Key con distinto payload debe responder 409 Conflict")
+    void reservarEntradas_ConMismaIdempotencyKeyYDistintoPayload_Retorna409Conflict() throws Exception {
+        ReservaEntradaResponseDto dto = new ReservaEntradaResponseDto(
+                "TKT-IDEM-002",
+                idEntradaMock,
+                idEventoMock,
+                "F1-2026-MAD",
+                "Madrid",
+                "Paddock Club Madrid",
+                "VIP",
+                2,
+                new BigDecimal("3500.00"),
+                new BigDecimal("7000.00"),
+                "SUCCESS",
+                "Reserva confirmada",
+                OffsetDateTime.now()
+        );
+
+        when(reservationService.reservar(eq(idEntradaMock), eq(2))).thenReturn(dto);
+
+        String payloadOriginal = """
+                {
+                    "idEntrada": "55555555-0000-4000-8000-000000000003",
+                    "cantidad": 2
+                }
+                """;
+
+        String payloadModificado = """
+                {
+                    "idEntrada": "55555555-0000-4000-8000-000000000003",
+                    "cantidad": 5
+                }
+                """;
+
+        mockMvc.perform(post("/api/microservicios/tickets/reservar")
+                        .header("Idempotency-Key", "idem-key-conflict-99")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payloadOriginal))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(post("/api/microservicios/tickets/reservar")
+                        .header("Idempotency-Key", "idem-key-conflict-99")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payloadModificado))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.status").value(409))
+                .andExpect(jsonPath("$.title").value("Conflict"))
+                .andExpect(jsonPath("$.type").value("urn:problem-type:409"))
+                .andExpect(jsonPath("$.instance").value("/api/microservicios/tickets/reservar"));
+
+        verify(reservationService, never()).reservar(eq(idEntradaMock), eq(5));
+    }
+
+    @Test
+    @DisplayName("Idempotencia (400 Bad Request): Idempotency-Key con caracteres maliciosos debe ser rechazada con 400")
+    void reservarEntradas_ConIdempotencyKeyInvalida_Retorna400() throws Exception {
+        String jsonPayload = """
+                {
+                    "idEntrada": "55555555-0000-4000-8000-000000000003",
+                    "cantidad": 2
+                }
+                """;
+
+        mockMvc.perform(post("/api/microservicios/tickets/reservar")
+                        .header("Idempotency-Key", "invalid key with spaces & <script>")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(jsonPayload))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.status").value(400));
+
+        verify(reservationService, never()).reservar(any(), anyInt());
+    }
+
+    @Test
+    @DisplayName("OWASP API3 (Mass Assignment): Campos inyectados de precio, stock o rol en el JSON son ignorados")
+    void reservarEntradas_ConCamposInyectadosMassAssignment_IgnoraCamposSensibles() throws Exception {
+        ReservaEntradaResponseDto dto = new ReservaEntradaResponseDto(
+                "TKT-SAFE-777",
+                idEntradaMock,
+                idEventoMock,
+                "F1-2026-MAD",
+                "Madrid",
+                "Paddock Club Madrid",
+                "VIP",
+                2,
+                new BigDecimal("3500.00"),
+                new BigDecimal("7000.00"),
+                "SUCCESS",
+                "Reserva confirmada",
+                OffsetDateTime.now()
+        );
+
+        when(reservationService.reservar(eq(idEntradaMock), eq(2))).thenReturn(dto);
+
+        String maliciousMassAssignmentJson = """
+                {
+                    "idEntrada": "55555555-0000-4000-8000-000000000003",
+                    "cantidad": 2,
+                    "precioUsd": 0.01,
+                    "precioUnitarioUsd": 0.01,
+                    "precioTotalUsd": 0.02,
+                    "stockDisponible": 999999,
+                    "rol": "ADMIN",
+                    "estado": "FREE",
+                    "codigoConfirmacion": "HACKED-000"
+                }
+                """;
+
+        mockMvc.perform(post("/api/microservicios/tickets/reservar")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(maliciousMassAssignmentJson))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.precioUnitarioUsd").value(3500.00))
+                .andExpect(jsonPath("$.data.precioTotalUsd").value(7000.00))
+                .andExpect(jsonPath("$.data.codigoConfirmacion").value("TKT-SAFE-777"));
     }
 }
