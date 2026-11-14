@@ -2,7 +2,6 @@ package com.uade.microservices.ticketing.model;
 
 import java.text.Normalizer;
 import java.time.LocalDate;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;

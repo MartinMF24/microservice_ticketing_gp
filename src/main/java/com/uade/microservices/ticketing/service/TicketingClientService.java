@@ -6,7 +6,6 @@ import com.uade.microservices.ticketing.shared.exception.StockInsuficienteExcept
 import jakarta.xml.ws.WebServiceException;
 import jakarta.xml.ws.soap.SOAPFaultException;
 import java.math.BigDecimal;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;

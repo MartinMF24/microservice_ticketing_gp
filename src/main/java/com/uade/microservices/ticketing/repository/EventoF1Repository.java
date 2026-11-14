@@ -35,16 +35,4 @@ public interface EventoF1Repository extends JpaRepository<EventoF1, UUID> {
            "JOIN FETCH c.ciudad ci " +
            "WHERE e.idEvento = :idEvento")
     Optional<EventoF1> findByIdWithCircuitoAndCiudad(@Param("idEvento") UUID idEvento);
-
-    @Query("SELECT e FROM EventoF1 e " +
-           "JOIN FETCH e.circuito c " +
-           "JOIN FETCH c.ciudad ci " +
-           "WHERE e.temporada = :temporada " +
-           "AND (LOWER(ci.nombre) = LOWER(:termino) " +
-           "  OR LOWER(c.nombre) LIKE LOWER(CONCAT('%', :termino, '%')) " +
-           "  OR LOWER(ci.nombre) LIKE LOWER(CONCAT('%', :termino, '%')))")
-    List<EventoF1> findByTemporadaAndTermino(
-            @Param("temporada") Integer temporada,
-            @Param("termino") String termino
-    );
 }
