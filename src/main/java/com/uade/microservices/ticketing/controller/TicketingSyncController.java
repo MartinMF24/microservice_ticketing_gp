@@ -27,6 +27,8 @@ import org.springframework.web.bind.annotation.RestController;
 public class TicketingSyncController {
 
     private static final Logger log = LoggerFactory.getLogger(TicketingSyncController.class);
+    private static final java.util.regex.Pattern CODIGO_EVENTO_PATTERN =
+            java.util.regex.Pattern.compile("^[A-Za-z0-9_-]{2,30}$");
 
     private final TicketingSyncService ticketingSyncService;
 
@@ -59,13 +61,19 @@ public class TicketingSyncController {
      */
     @PostMapping("/{codigoEvento}")
     public ResponseEntity<?> syncTicketsByEvent(@PathVariable("codigoEvento") String codigoEvento) {
-        log.info("Petición recibida para sincronización manual de entradas: codigoEvento={}", codigoEvento);
+        if (codigoEvento == null || codigoEvento.isBlank() || !CODIGO_EVENTO_PATTERN.matcher(codigoEvento.trim()).matches()) {
+            log.warn("Petición rechazada por código de evento inválido o malicioso en path variable.");
+            throw new IllegalArgumentException("El código de evento contiene caracteres inválidos o longitud no permitida.");
+        }
 
-        if ("all".equalsIgnoreCase(codigoEvento) || "sync-all".equalsIgnoreCase(codigoEvento)) {
+        String codigoSanitizado = codigoEvento.trim();
+        log.info("Petición recibida para sincronización manual de entradas: codigoEvento={}", codigoSanitizado);
+
+        if ("all".equalsIgnoreCase(codigoSanitizado) || "sync-all".equalsIgnoreCase(codigoSanitizado)) {
             return syncAllTickets();
         }
 
-        TicketingSyncResultDto result = ticketingSyncService.syncTicketsByEvent(codigoEvento);
+        TicketingSyncResultDto result = ticketingSyncService.syncTicketsByEvent(codigoSanitizado);
 
         return ResponseEntity.ok(ApiResponse.success(
                 String.format("Sincronización ETL de entradas completada exitosamente para %s (%s)",

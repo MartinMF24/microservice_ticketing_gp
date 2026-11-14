@@ -21,12 +21,16 @@ import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -126,5 +130,57 @@ class TicketingSyncControllerTest {
                 .andExpect(jsonPath("$.data.length()").value(19))
                 .andExpect(jsonPath("$.data[0].codigoEvento").value("F1-2026-MAD"))
                 .andExpect(jsonPath("$.data[0].carrera").value("Madrid"));
+    }
+
+    @Test
+    @DisplayName("POST /api/microservicios/sync-tickets/{codigoEvento} - Debe rechazar SQL Injection con 400 Bad Request")
+    void testSyncTicketsByEvent_SqlInjection_400() throws Exception {
+        mockMvc.perform(post("/api/microservicios/sync-tickets/{codigoEvento}", "F1-2026-MAD' OR '1'='1")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.success").value(false));
+
+        verify(ticketingSyncService, never()).syncTicketsByEvent(anyString());
+    }
+
+    @Test
+    @DisplayName("POST /api/microservicios/sync-tickets/{codigoEvento} - Debe rechazar XSS payload con 400 Bad Request o 404 Not Found")
+    void testSyncTicketsByEvent_XssPayload_400() throws Exception {
+        mockMvc.perform(post("/api/microservicios/sync-tickets/{codigoEvento}", "<img src=x onerror=alert(1)>")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.success").value(false));
+
+        mockMvc.perform(post("/api/microservicios/sync-tickets/{codigoEvento}", "<script>alert(1)</script>")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.success").value(false));
+
+        verify(ticketingSyncService, never()).syncTicketsByEvent(anyString());
+    }
+
+    @Test
+    @DisplayName("POST /api/microservicios/sync-tickets/{codigoEvento} - Debe rechazar código excesivamente largo (> 30 chars) con 400 Bad Request")
+    void testSyncTicketsByEvent_TooLongCode_400() throws Exception {
+        String longCode = "F1-2026-MAD-" + "A".repeat(40);
+
+        mockMvc.perform(post("/api/microservicios/sync-tickets/{codigoEvento}", longCode)
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.success").value(false));
+
+        verify(ticketingSyncService, never()).syncTicketsByEvent(anyString());
+    }
+
+    @Test
+    @DisplayName("DELETE/PUT en endpoints de sincronización - Debe responder 405 Method Not Allowed")
+    void testSyncTickets_MetodoNoPermitido_405() throws Exception {
+        mockMvc.perform(delete("/api/microservicios/sync-tickets/all"))
+                .andExpect(status().isMethodNotAllowed())
+                .andExpect(jsonPath("$.success").value(false));
+
+        mockMvc.perform(put("/api/microservicios/sync-tickets/F1-2026-MAD"))
+                .andExpect(status().isMethodNotAllowed())
+                .andExpect(jsonPath("$.success").value(false));
     }
 }

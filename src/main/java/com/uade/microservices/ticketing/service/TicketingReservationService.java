@@ -60,6 +60,9 @@ public class TicketingReservationService {
         if (cantidad <= 0) {
             throw new IllegalArgumentException("La cantidad a reservar debe ser mayor a 0 (recibido: " + cantidad + ").");
         }
+        if (cantidad > 100) {
+            throw new IllegalArgumentException("La cantidad a reservar no puede superar el máximo de 100 entradas por operación (recibido: " + cantidad + ").");
+        }
 
         log.info("Procesando reserva SOAP para idEntrada={} con cantidad={}", idEntrada, cantidad);
 

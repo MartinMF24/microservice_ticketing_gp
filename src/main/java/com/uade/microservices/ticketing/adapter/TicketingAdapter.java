@@ -54,19 +54,24 @@ public class TicketingAdapter {
         EntradaGrada entrada = new EntradaGrada();
         entrada.setIdEvento(idEvento);
 
-        // 1. Nombre de la tribuna: mantener exactamente el mismo nombre que tiene en el SOAP
-        String tribuna = grada.getTribuna() != null ? grada.getTribuna().trim() : "";
+        // 1. Nombre de la tribuna: eliminar caracteres de control, normalizar y truncar a 100 caracteres
+        String tribuna = grada.getTribuna() != null
+                ? grada.getTribuna().replaceAll("[\\p{Cntrl}]", "").trim()
+                : "";
         if (tribuna.length() > 100) {
             tribuna = tribuna.substring(0, 100).trim();
         }
         entrada.setNombreTribuna(tribuna);
 
-        // 2. Precio en USD (numeric 10, 2)
+        // 2. Precio en USD (numeric 10, 2) - nunca negativo
         BigDecimal precio = grada.getPrecioUsd() != null ? grada.getPrecioUsd() : BigDecimal.ZERO;
+        if (precio.compareTo(BigDecimal.ZERO) < 0) {
+            precio = BigDecimal.ZERO;
+        }
         entrada.setPrecioUsd(precio.setScale(2, RoundingMode.HALF_UP));
 
-        // 3. Stock disponible: cargar en la columna stock_disponible exactamente el mismo número que en el stock del SOAP
-        entrada.setStockDisponible(grada.getStock());
+        // 3. Stock disponible: nunca negativo
+        entrada.setStockDisponible(Math.max(0, grada.getStock()));
 
         // 4. Regla de Negocio Crítica: Mapeo de categoría hacia el CHECK entradas_gradas_tipo_check
         entrada.setTipo(mapTipo(grada.getCategoria()));

@@ -110,4 +110,23 @@ class TicketingAdapterTest {
         assertEquals(EntradaGrada.TIPO_VIP, entradas.get(0).getTipo());
         assertEquals(EntradaGrada.TIPO_GENERAL, entradas.get(1).getTipo());
     }
+
+    @Test
+    @DisplayName("Seguridad: Debe sanear stock negativo, precio negativo y caracteres de control provenientes del SOAP")
+    void shouldSanitizeNegativeValuesAndControlCharacters() {
+        UUID idEvento = UUID.randomUUID();
+
+        InventarioGrada gradaMaliciosa = new InventarioGrada();
+        gradaMaliciosa.setTribuna("Tribuna\u0000 Norte\u0007\r\n");
+        gradaMaliciosa.setCategoria("VIP");
+        gradaMaliciosa.setPrecioUsd(new BigDecimal("-100.00"));
+        gradaMaliciosa.setStock(-50);
+
+        EntradaGrada entrada = adapter.toEntity(gradaMaliciosa, idEvento);
+
+        assertNotNull(entrada);
+        assertEquals("Tribuna Norte", entrada.getNombreTribuna());
+        assertEquals(new BigDecimal("0.00"), entrada.getPrecioUsd());
+        assertEquals(0, entrada.getStockDisponible());
+    }
 }

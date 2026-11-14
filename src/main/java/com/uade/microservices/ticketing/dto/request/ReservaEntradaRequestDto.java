@@ -1,5 +1,6 @@
 package com.uade.microservices.ticketing.dto.request;
 
+import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
 import java.util.UUID;
@@ -15,6 +16,8 @@ public record ReservaEntradaRequestDto(
 
         @NotNull(message = "La cantidad es obligatoria.")
         @Min(value = 1, message = "La cantidad solicitada debe ser de al menos 1 entrada.")
+        @Max(value = 100, message = "La cantidad máxima permitida por reserva es de 100 entradas.")
         Integer cantidad
 ) {
 }
+

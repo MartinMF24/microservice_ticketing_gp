@@ -32,6 +32,10 @@ import soap.ticketing.f1.legacy.InventarioGrada;
 public class TicketingSyncService {
 
     private static final Logger log = LoggerFactory.getLogger(TicketingSyncService.class);
+    private static final java.util.regex.Pattern SAFE_CODIGO_PATTERN =
+            java.util.regex.Pattern.compile("^[A-Z0-9_-]{2,30}$");
+    private static final java.util.regex.Pattern CANONICAL_F1_CODIGO_PATTERN =
+            java.util.regex.Pattern.compile("^F1-\\d{4}-[A-Z]{3}$");
 
     private final TicketingClientService ticketingClientService;
     private final TicketingAdapter ticketingAdapter;
@@ -136,6 +140,12 @@ public class TicketingSyncService {
         }
 
         String codigoNormalizado = codigoEvento.trim().toUpperCase();
+        if (!SAFE_CODIGO_PATTERN.matcher(codigoNormalizado).matches()
+                || (!GranPremioTarget.fromCodigoEvento(codigoNormalizado).isPresent()
+                && !CANONICAL_F1_CODIGO_PATTERN.matcher(codigoNormalizado).matches())) {
+            throw new IllegalArgumentException("Código de evento inválido o no reconocido: " + codigoNormalizado);
+        }
+
         log.info("Iniciando proceso ETL de entradas para codigoEvento: {}", codigoNormalizado);
 
         // 1. EXTRACT: Consulta al servicio SOAP

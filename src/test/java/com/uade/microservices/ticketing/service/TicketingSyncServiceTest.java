@@ -184,4 +184,19 @@ class TicketingSyncServiceTest {
 
         assertEquals(silverstoneEventoId, resolvedId, "Silverstone debió resolverse con su propio UUID y no con el de Suzuka");
     }
+
+    @Test
+    @DisplayName("Seguridad: Debe rechazar códigos de evento maliciosos o no canónicos sin consultar SOAP ni modificar BD")
+    void shouldRejectInvalidOrMaliciousEventCode() {
+        org.junit.jupiter.api.Assertions.assertThrows(
+                IllegalArgumentException.class,
+                () -> ticketingSyncService.syncTicketsByEvent("F1-2026-MAD-INJECTION")
+        );
+        org.junit.jupiter.api.Assertions.assertThrows(
+                IllegalArgumentException.class,
+                () -> ticketingSyncService.syncTicketsByEvent("F1-2026-MAD' OR '1'='1")
+        );
+        verify(ticketingClientService, never()).extractEntradas(any());
+        verify(entradaGradaRepository, never()).save(any());
+    }
 }

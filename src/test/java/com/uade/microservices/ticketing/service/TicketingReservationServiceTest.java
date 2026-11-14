@@ -125,6 +125,10 @@ class TicketingReservationServiceTest {
         assertThatThrownBy(() -> reservationService.reservar(idEntradaMock, -3))
                 .isInstanceOf(IllegalArgumentException.class);
 
+        assertThatThrownBy(() -> reservationService.reservar(idEntradaMock, 101))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("no puede superar el máximo de 100 entradas");
+
         verify(entradaGradaRepository, never()).findById(any());
         verify(ticketingClientService, never()).reservarEntradas(anyString(), anyString(), anyInt());
     }

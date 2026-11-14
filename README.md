@@ -123,7 +123,9 @@ com.uade.microservices.ticketing/
 ├── adapter/
 │   └── TicketingAdapter.java            # Patrón Adapter: WSDL DTO -> EntradaGrada (regla CHECK)
 ├── config/
-│   ├── CorsConfig.java                  # Orígenes cruzados y cabeceras
+│   ├── CorsConfig.java                  # Orígenes cruzados parametrizables y métodos restringidos
+│   ├── TicketingSecurityFilter.java     # Filtro OWASP: Cabeceras HTTP, Anti-Traversal y X-API-Key
+│   ├── TicketingSecurityProperties.java # Propiedades de autenticación por API Key
 │   ├── TicketingSoapClientConfig.java   # Configuración del bean JAX-WS Port
 │   └── TicketingSoapProperties.java     # Propiedades de conexión SOAP (URL, timeouts)
 ├── controller/
@@ -494,14 +496,25 @@ SPRING_DATASOURCE_USERNAME=postgres.<PROJECT_REF>
 SPRING_DATASOURCE_PASSWORD=<TU_PASSWORD>
 TICKETING_WSDL_URL=http://localhost:8080/ws/ticketing.wsdl
 TICKETING_SOAP_ENDPOINT_URL=http://localhost:8080/ws/ticketing
+
+# Variables opcionales de Seguridad y CORS
+TICKETING_API_KEY_ENABLED=false
+TICKETING_API_KEY=<TU_API_KEY_SECRETA>
+CORS_ALLOWED_ORIGINS=*
 ```
 
-### 7.3. Compilar y Ejecutar Pruebas
+### 7.3. Controles de Seguridad (OWASP API Security Top 10)
+* **Cabeceras Defensivas HTTP**: Todas las respuestas incluyen `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Content-Security-Policy`, `Strict-Transport-Security`, `Referrer-Policy: no-referrer` y `Cache-Control: no-store`.
+* **Autenticación por API Key (`X-API-Key`)**: Cuando `TICKETING_API_KEY_ENABLED=true`, todos los endpoints bajo `/api/microservicios/**` exigen el header `X-API-Key` validado en tiempo constante (`MessageDigest.isEqual`).
+* **Protección contra Agotamiento de Inventario e Inyecciones**: Límite máximo de 100 entradas por reserva (`@Max(100)`), lista blanca estricta para códigos de evento (`^[A-Za-z0-9_-]{2,30}$`) y bloqueo de *Path Traversal* / *Null Byte* en la URI.
+* **Prevención de Fuga de Información (CWE-209)**: `GlobalExceptionHandler` oculta detalles internos de SQL, topología de red y trazas de pila en respuestas de error (`400`, `405`, `409`, `415`, `500`, `502`, `503`).
+
+### 7.4. Compilar y Ejecutar Pruebas
 ```bash
 ./mvnw clean test
 ```
 
-### 7.4. Iniciar la Aplicación en Modo Local
+### 7.5. Iniciar la Aplicación en Modo Local
 ```bash
 ./mvnw spring-boot:run
 ```
