@@ -1,6 +1,7 @@
 package com.uade.microservices.ticketing.controller;
 
 import com.uade.microservices.ticketing.dto.request.ReservaEntradaRequestDto;
+import com.uade.microservices.ticketing.dto.response.LiberacionEntradaResponseDto;
 import com.uade.microservices.ticketing.dto.response.ReservaEntradaResponseDto;
 import com.uade.microservices.ticketing.service.TicketingReservationService;
 import com.uade.microservices.ticketing.shared.exception.IdempotencyConflictException;
@@ -18,12 +19,9 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * Controlador REST para la gestión de reservas de entradas en el sistema legado SOAP.
- *
- * Recibe el identificador UUID de la entrada en Supabase, resuelve la tribuna y el código
- * de evento de Fórmula 1, y ejecuta la reserva en el sistema SOAP descontando su stock
- * sin modificar la base de datos de Supabase. Soporta protección de idempotencia mediante
- * la cabecera {@code Idempotency-Key}.
+ * Controlador REST para la gestión de reservas y liberación (compensación) de entradas
+ * en el sistema legado SOAP.
+ * Soporta protección de idempotencia mediante la cabecera {@code Idempotency-Key}.
  */
 @RestController
 @RequestMapping("/api/microservicios/tickets")
@@ -49,23 +47,18 @@ public class TicketingReservationController {
     }
 
     /**
-     * Endpoint único para reservar entradas enviando el payload JSON.
+     * Endpoint para reservar entradas enviando el payload JSON.
      *
      * POST /api/microservicios/tickets/reservar
-     *
-     * Ejemplo de cuerpo:
-     * {
-     *   "idEntrada": "55555555-0000-4000-8000-000000000003",
-     *   "cantidad": 2
-     * }
      */
     @PostMapping("/reservar")
+    @SuppressWarnings("unchecked")
     public ResponseEntity<ApiResponse<ReservaEntradaResponseDto>> reservarEntradas(
             @Valid @RequestBody ReservaEntradaRequestDto request,
             @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey) {
 
         String normalizedKey = normalizeAndValidateIdempotencyKey(idempotencyKey);
-        String payloadFingerprint = request.idEntrada() + ":" + request.cantidad();
+        String payloadFingerprint = "RESERVAR:" + request.idEntrada() + ":" + request.cantidad();
 
         if (normalizedKey != null) {
             evictExpiredIdempotencyEntries();
@@ -74,11 +67,11 @@ public class TicketingReservationController {
                 if (!existing.payloadFingerprint.equals(payloadFingerprint)) {
                     log.warn("Conflicto de idempotencia detectado para Idempotency-Key='{}'", normalizedKey);
                     throw new IdempotencyConflictException(
-                            "Conflicto de idempotencia: la clave Idempotency-Key ya fue utilizada con parámetros de reserva diferentes."
+                            "Conflicto de idempotencia: la clave Idempotency-Key ya fue utilizada con parámetros u operación diferentes."
                     );
                 }
                 log.info("Retornando respuesta idempotente cacheada para Idempotency-Key='{}'", normalizedKey);
-                return ResponseEntity.ok(existing.response);
+                return ResponseEntity.ok((ApiResponse<ReservaEntradaResponseDto>) existing.response);
             }
         }
 
@@ -92,6 +85,59 @@ public class TicketingReservationController {
 
         ApiResponse<ReservaEntradaResponseDto> apiResponse = ApiResponse.success(
                 String.format("Reserva confirmada en el sistema SOAP con código '%s'", response.codigoConfirmacion()),
+                response
+        );
+
+        if (normalizedKey != null) {
+            idempotencyCache.put(normalizedKey, new IdempotencyEntry(
+                    payloadFingerprint,
+                    apiResponse,
+                    System.currentTimeMillis()
+            ));
+        }
+
+        return ResponseEntity.ok(apiResponse);
+    }
+
+    /**
+     * Endpoint de compensación para liberar entradas previamente reservadas en el sistema SOAP.
+     *
+     * POST /api/microservicios/tickets/liberar
+     */
+    @PostMapping("/liberar")
+    @SuppressWarnings("unchecked")
+    public ResponseEntity<ApiResponse<LiberacionEntradaResponseDto>> liberarEntradas(
+            @Valid @RequestBody ReservaEntradaRequestDto request,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey) {
+
+        String normalizedKey = normalizeAndValidateIdempotencyKey(idempotencyKey);
+        String payloadFingerprint = "LIBERAR:" + request.idEntrada() + ":" + request.cantidad();
+
+        if (normalizedKey != null) {
+            evictExpiredIdempotencyEntries();
+            IdempotencyEntry existing = idempotencyCache.get(normalizedKey);
+            if (existing != null) {
+                if (!existing.payloadFingerprint.equals(payloadFingerprint)) {
+                    log.warn("Conflicto de idempotencia detectado para Idempotency-Key='{}'", normalizedKey);
+                    throw new IdempotencyConflictException(
+                            "Conflicto de idempotencia: la clave Idempotency-Key ya fue utilizada con parámetros u operación diferentes."
+                    );
+                }
+                log.info("Retornando respuesta idempotente cacheada para Idempotency-Key='{}'", normalizedKey);
+                return ResponseEntity.ok((ApiResponse<LiberacionEntradaResponseDto>) existing.response);
+            }
+        }
+
+        log.info("Petición REST de liberación recibida: idEntrada={}, cantidad={}",
+                request.idEntrada(), request.cantidad());
+
+        LiberacionEntradaResponseDto response = ticketingReservationService.liberar(
+                request.idEntrada(),
+                request.cantidad()
+        );
+
+        ApiResponse<LiberacionEntradaResponseDto> apiResponse = ApiResponse.success(
+                String.format("Liberación confirmada en el sistema SOAP con código '%s'", response.codigoConfirmacion()),
                 response
         );
 
@@ -133,12 +179,12 @@ public class TicketingReservationController {
 
     private static final class IdempotencyEntry {
         private final String payloadFingerprint;
-        private final ApiResponse<ReservaEntradaResponseDto> response;
+        private final ApiResponse<?> response;
         private final long createdAtMillis;
 
         private IdempotencyEntry(
                 String payloadFingerprint,
-                ApiResponse<ReservaEntradaResponseDto> response,
+                ApiResponse<?> response,
                 long createdAtMillis) {
             this.payloadFingerprint = payloadFingerprint;
             this.response = response;

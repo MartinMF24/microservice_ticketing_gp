@@ -1,0 +1,325 @@
+openapi: 3.0.3
+info:
+  title: Microservice Ticketing GP API
+  version: 1.0.0
+  description: >
+    Microservicio ETL y pasarela REST-SOAP de entradas de Fórmula 1 para Grand Prix Tracker.
+    Gestiona sincronización hacia Supabase, reserva de entradas y compensación (liberación)
+    contra el servicio legado SOAP con resiliencia (CircuitBreaker + Retry) e idempotencia.
+servers:
+  - url: http://localhost:8083
+    description: Local development server
+
+components:
+  securitySchemes:
+    ApiKeyAuth:
+      type: apiKey
+      in: header
+      name: X-API-Key
+  parameters:
+    IdempotencyKeyHeader:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: Clave alfanumérica (1-128 chars) para garantizar idempotencia en reintentos.
+      schema:
+        type: string
+        pattern: '^[A-Za-z0-9_.:-]{1,128}$'
+    UserRoleHeader:
+      name: X-User-Role
+      in: header
+      required: false
+      description: Rol del invocador para autorización BFLA (ADMIN, SYSTEM, ETL, SERVICE).
+      schema:
+        type: string
+  schemas:
+    ReservaEntradaRequestDto:
+      type: object
+      required: [idEntrada, cantidad]
+      properties:
+        idEntrada:
+          type: string
+          format: uuid
+        cantidad:
+          type: integer
+          minimum: 1
+          maximum: 100
+    ReservaEntradaResponseDto:
+      type: object
+      properties:
+        codigoConfirmacion:
+          type: string
+        idEntrada:
+          type: string
+          format: uuid
+        idEvento:
+          type: string
+          format: uuid
+        codigoEvento:
+          type: string
+        carrera:
+          type: string
+        nombreTribuna:
+          type: string
+        tipo:
+          type: string
+        cantidad:
+          type: integer
+        precioUnitarioUsd:
+          type: number
+        precioTotalUsd:
+          type: number
+        estado:
+          type: string
+          example: SUCCESS
+        mensaje:
+          type: string
+        fechaReserva:
+          type: string
+          format: date-time
+    LiberacionEntradaResponseDto:
+      type: object
+      properties:
+        codigoConfirmacion:
+          type: string
+        idEntrada:
+          type: string
+          format: uuid
+        idEvento:
+          type: string
+          format: uuid
+        codigoEvento:
+          type: string
+        carrera:
+          type: string
+        nombreTribuna:
+          type: string
+        tipo:
+          type: string
+        cantidadLiberada:
+          type: integer
+        estado:
+          type: string
+          example: RELEASED
+        mensaje:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
+    ApiResponseSuccess:
+      type: object
+      properties:
+        success:
+          type: boolean
+          example: true
+        message:
+          type: string
+        data:
+          type: object
+        timestamp:
+          type: string
+          format: date-time
+    ProblemDetailsRfc9457:
+      type: object
+      description: Respuesta de error compatible con RFC 9457 (Problem Details) y contrato ApiResponse.
+      properties:
+        success:
+          type: boolean
+          example: false
+        message:
+          type: string
+        data:
+          nullable: true
+        type:
+          type: string
+          example: urn:problem-type:409
+        title:
+          type: string
+          example: Conflict
+        status:
+          type: integer
+          example: 409
+        detail:
+          type: string
+        instance:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
+
+security:
+  - ApiKeyAuth: []
+
+paths:
+  /actuator/health:
+    get:
+      summary: Health check del microservicio
+      security: []
+      responses:
+        '200':
+          description: Servicio operativo
+
+  /api/microservicios/tickets/reservar:
+    post:
+      summary: Reservar entradas en el sistema legado SOAP
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReservaEntradaRequestDto'
+      responses:
+        '200':
+          description: Reserva confirmada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponseSuccess'
+        '400':
+          description: Parámetros inválidos
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetailsRfc9457'
+        '401':
+          description: API Key inválida o ausente
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetailsRfc9457'
+        '404':
+          description: Entrada o evento no encontrado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetailsRfc9457'
+        '409':
+          description: Stock insuficiente o conflicto de idempotencia
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetailsRfc9457'
+        '502':
+          description: Error de comunicación con el servicio SOAP
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetailsRfc9457'
+
+  /api/microservicios/tickets/liberar:
+    post:
+      summary: Liberar entradas previamente reservadas (compensación SOAP)
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReservaEntradaRequestDto'
+      responses:
+        '200':
+          description: Liberación confirmada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponseSuccess'
+        '400':
+          description: Parámetros inválidos
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetailsRfc9457'
+        '401':
+          description: API Key inválida o ausente
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetailsRfc9457'
+        '404':
+          description: Entrada o evento no encontrado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetailsRfc9457'
+        '409':
+          description: Conflicto de idempotencia o rechazo de negocio SOAP
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetailsRfc9457'
+        '502':
+          description: Error de comunicación con el servicio SOAP
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetailsRfc9457'
+
+  /api/microservicios/sync-tickets/all:
+    post:
+      summary: Sincronización ETL masiva de todos los Grandes Premios
+      parameters:
+        - $ref: '#/components/parameters/UserRoleHeader'
+      responses:
+        '200':
+          description: Sincronización masiva completada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponseSuccess'
+        '401':
+          description: No autorizado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetailsRfc9457'
+        '403':
+          description: Acceso denegado (BFLA)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetailsRfc9457'
+
+  /api/microservicios/sync-tickets/{codigoEvento}:
+    post:
+      summary: Sincronización ETL de un Gran Premio específico
+      parameters:
+        - name: codigoEvento
+          in: path
+          required: true
+          schema:
+            type: string
+            example: F1-2026-MAD
+        - $ref: '#/components/parameters/UserRoleHeader'
+      responses:
+        '200':
+          description: Sincronización completada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponseSuccess'
+        '400':
+          description: Código de evento inválido
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetailsRfc9457'
+        '403':
+          description: Acceso denegado (BFLA)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetailsRfc9457'
+
+  /api/microservicios/sync-tickets/catalog:
+    get:
+      summary: Listar catálogo maestro de eventos F1 disponibles
+      responses:
+        '200':
+          description: Lista de Grandes Premios configurados
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponseSuccess'

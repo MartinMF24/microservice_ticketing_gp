@@ -1,0 +1,256 @@
+{
+  "info": {
+    "name": "Microservice Ticketing GP API",
+    "description": "Colección de pruebas de contrato, idempotencia y compensación para microservice_ticketing_gp",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:8083" },
+    { "key": "apiKey", "value": "test-api-key" },
+    { "key": "adminApiKey", "value": "test-admin-api-key" },
+    { "key": "idEntrada", "value": "55555555-0000-4000-8000-000000000003" },
+    { "key": "idemKeyReserva", "value": "postman-idem-res-001" },
+    { "key": "idemKeyLiberar", "value": "postman-idem-rel-001" }
+  ],
+  "item": [
+    {
+      "name": "Health - GET /actuator/health (200 OK)",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/actuator/health"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('Status 200 OK', () => pm.response.to.have.status(200));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Catalog - GET /api/microservicios/sync-tickets/catalog (200 OK)",
+      "request": {
+        "method": "GET",
+        "header": [
+          { "key": "X-API-Key", "value": "{{apiKey}}" }
+        ],
+        "url": "{{baseUrl}}/api/microservicios/sync-tickets/catalog"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('Status 200 OK', () => pm.response.to.have.status(200));",
+              "pm.test('ApiResponse success true', () => pm.expect(pm.response.json().success).to.eql(true));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Sync Event - POST /api/microservicios/sync-tickets/F1-2026-MAD (200 OK)",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "X-API-Key", "value": "{{adminApiKey}}" },
+          { "key": "X-User-Role", "value": "ADMIN" }
+        ],
+        "url": "{{baseUrl}}/api/microservicios/sync-tickets/F1-2026-MAD"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('Status 200 OK', () => pm.response.to.have.status(200));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Sync Event BFLA - POST /api/microservicios/sync-tickets/F1-2026-MAD (403 Forbidden)",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "X-API-Key", "value": "{{apiKey}}" },
+          { "key": "X-User-Role", "value": "USER" }
+        ],
+        "url": "{{baseUrl}}/api/microservicios/sync-tickets/F1-2026-MAD"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('Status 403 Forbidden', () => pm.response.to.have.status(403));",
+              "pm.test('RFC 9457 type 403', () => pm.expect(pm.response.json().type).to.eql('urn:problem-type:403'));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Reservar - POST /api/microservicios/tickets/reservar (200 OK)",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "X-API-Key", "value": "{{apiKey}}" },
+          { "key": "Idempotency-Key", "value": "{{idemKeyReserva}}" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"idEntrada\": \"{{idEntrada}}\", \"cantidad\": 2}"
+        },
+        "url": "{{baseUrl}}/api/microservicios/tickets/reservar"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('Status 200 OK', () => pm.response.to.have.status(200));",
+              "pm.test('Estado SUCCESS', () => pm.expect(pm.response.json().data.estado).to.eql('SUCCESS'));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Reservar Idempotente - POST /api/microservicios/tickets/reservar (200 OK cacheado)",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "X-API-Key", "value": "{{apiKey}}" },
+          { "key": "Idempotency-Key", "value": "{{idemKeyReserva}}" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"idEntrada\": \"{{idEntrada}}\", \"cantidad\": 2}"
+        },
+        "url": "{{baseUrl}}/api/microservicios/tickets/reservar"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('Status 200 OK idempotente', () => pm.response.to.have.status(200));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Reservar Conflicto Idempotencia - POST /api/microservicios/tickets/reservar (409 Conflict)",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "X-API-Key", "value": "{{apiKey}}" },
+          { "key": "Idempotency-Key", "value": "{{idemKeyReserva}}" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"idEntrada\": \"{{idEntrada}}\", \"cantidad\": 5}"
+        },
+        "url": "{{baseUrl}}/api/microservicios/tickets/reservar"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('Status 409 Conflict', () => pm.response.to.have.status(409));",
+              "pm.test('RFC 9457 type 409', () => pm.expect(pm.response.json().type).to.eql('urn:problem-type:409'));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Reservar Error Validación - POST /api/microservicios/tickets/reservar (400 Bad Request)",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "X-API-Key", "value": "{{apiKey}}" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"idEntrada\": \"{{idEntrada}}\", \"cantidad\": 0}"
+        },
+        "url": "{{baseUrl}}/api/microservicios/tickets/reservar"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('Status 400 Bad Request', () => pm.response.to.have.status(400));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Liberar - POST /api/microservicios/tickets/liberar (200 OK)",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "X-API-Key", "value": "{{apiKey}}" },
+          { "key": "Idempotency-Key", "value": "{{idemKeyLiberar}}" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"idEntrada\": \"{{idEntrada}}\", \"cantidad\": 2}"
+        },
+        "url": "{{baseUrl}}/api/microservicios/tickets/liberar"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('Status 200 OK', () => pm.response.to.have.status(200));",
+              "pm.test('Estado RELEASED', () => pm.expect(pm.response.json().data.estado).to.eql('RELEASED'));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Liberar Conflicto Idempotencia Cruzada - POST /api/microservicios/tickets/liberar (409 Conflict)",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "X-API-Key", "value": "{{apiKey}}" },
+          { "key": "Idempotency-Key", "value": "{{idemKeyReserva}}" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"idEntrada\": \"{{idEntrada}}\", \"cantidad\": 2}"
+        },
+        "url": "{{baseUrl}}/api/microservicios/tickets/liberar"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('Status 409 Conflict', () => pm.response.to.have.status(409));"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -12,6 +12,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.uade.microservices.ticketing.dto.response.LiberacionEntradaResponseDto;
 import com.uade.microservices.ticketing.dto.response.ReservaEntradaResponseDto;
 import com.uade.microservices.ticketing.service.TicketingReservationService;
 import com.uade.microservices.ticketing.shared.exception.GlobalExceptionHandler;
@@ -451,5 +452,162 @@ class TicketingReservationControllerTest {
                 .andExpect(jsonPath("$.data.precioUnitarioUsd").value(3500.00))
                 .andExpect(jsonPath("$.data.precioTotalUsd").value(7000.00))
                 .andExpect(jsonPath("$.data.codigoConfirmacion").value("TKT-SAFE-777"));
+    }
+
+    @Test
+    @DisplayName("POST /api/microservicios/tickets/liberar - Debe responder 200 OK con confirmación RELEASED")
+    void liberarEntradas_Exitoso() throws Exception {
+        LiberacionEntradaResponseDto dto = new LiberacionEntradaResponseDto(
+                "REL-88210",
+                idEntradaMock,
+                idEventoMock,
+                "F1-2026-MAD",
+                "Madrid",
+                "Paddock Club Madrid",
+                "VIP",
+                2,
+                "RELEASED",
+                "Liberación confirmada",
+                OffsetDateTime.now()
+        );
+
+        when(reservationService.liberar(eq(idEntradaMock), eq(2))).thenReturn(dto);
+
+        String jsonPayload = """
+                {
+                    "idEntrada": "55555555-0000-4000-8000-000000000003",
+                    "cantidad": 2
+                }
+                """;
+
+        mockMvc.perform(post("/api/microservicios/tickets/liberar")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(jsonPayload))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.codigoConfirmacion").value("REL-88210"))
+                .andExpect(jsonPath("$.data.cantidadLiberada").value(2))
+                .andExpect(jsonPath("$.data.estado").value("RELEASED"));
+    }
+
+    @Test
+    @DisplayName("POST /api/microservicios/tickets/liberar - Idempotencia cacheada retorna 200 OK sin re-invocar SOAP")
+    void liberarEntradas_IdempotenciaCacheada() throws Exception {
+        LiberacionEntradaResponseDto dto = new LiberacionEntradaResponseDto(
+                "REL-IDEM-01",
+                idEntradaMock,
+                idEventoMock,
+                "F1-2026-MAD",
+                "Madrid",
+                "Paddock Club Madrid",
+                "VIP",
+                2,
+                "RELEASED",
+                "Liberación confirmada",
+                OffsetDateTime.now()
+        );
+
+        when(reservationService.liberar(eq(idEntradaMock), eq(2))).thenReturn(dto);
+
+        String jsonPayload = """
+                {
+                    "idEntrada": "55555555-0000-4000-8000-000000000003",
+                    "cantidad": 2
+                }
+                """;
+
+        mockMvc.perform(post("/api/microservicios/tickets/liberar")
+                        .header("Idempotency-Key", "idem-release-key-01")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(jsonPayload))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.codigoConfirmacion").value("REL-IDEM-01"));
+
+        mockMvc.perform(post("/api/microservicios/tickets/liberar")
+                        .header("Idempotency-Key", "idem-release-key-01")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(jsonPayload))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.codigoConfirmacion").value("REL-IDEM-01"));
+
+        verify(reservationService, org.mockito.Mockito.times(1)).liberar(eq(idEntradaMock), eq(2));
+    }
+
+    @Test
+    @DisplayName("POST /api/microservicios/tickets/liberar - Reutilizar Idempotency-Key de /reservar retorna 409 Conflict")
+    void liberarEntradas_MismaKeyQueReservar_Retorna409Conflict() throws Exception {
+        ReservaEntradaResponseDto reservaDto = new ReservaEntradaResponseDto(
+                "TKT-CROSS-01",
+                idEntradaMock,
+                idEventoMock,
+                "F1-2026-MAD",
+                "Madrid",
+                "Paddock Club Madrid",
+                "VIP",
+                2,
+                new BigDecimal("3500.00"),
+                new BigDecimal("7000.00"),
+                "SUCCESS",
+                "Reserva confirmada",
+                OffsetDateTime.now()
+        );
+
+        when(reservationService.reservar(eq(idEntradaMock), eq(2))).thenReturn(reservaDto);
+
+        String jsonPayload = """
+                {
+                    "idEntrada": "55555555-0000-4000-8000-000000000003",
+                    "cantidad": 2
+                }
+                """;
+
+        mockMvc.perform(post("/api/microservicios/tickets/reservar")
+                        .header("Idempotency-Key", "idem-cross-op-01")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(jsonPayload))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(post("/api/microservicios/tickets/liberar")
+                        .header("Idempotency-Key", "idem-cross-op-01")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(jsonPayload))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.status").value(409))
+                .andExpect(jsonPath("$.type").value("urn:problem-type:409"));
+
+        verify(reservationService, never()).liberar(any(), anyInt());
+    }
+
+    @Test
+    @DisplayName("POST /api/microservicios/tickets/liberar - Debe responder 400 y 404 según validación y existencia")
+    void liberarEntradas_Errores400Y404() throws Exception {
+        String invalidPayload = """
+                {
+                    "idEntrada": "55555555-0000-4000-8000-000000000003",
+                    "cantidad": 0
+                }
+                """;
+
+        mockMvc.perform(post("/api/microservicios/tickets/liberar")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(invalidPayload))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.success").value(false));
+
+        when(reservationService.liberar(any(UUID.class), anyInt()))
+                .thenThrow(new ResourceNotFoundException("Entrada", "id", idEntradaMock));
+
+        String validPayload = """
+                {
+                    "idEntrada": "55555555-0000-4000-8000-000000000003",
+                    "cantidad": 2
+                }
+                """;
+
+        mockMvc.perform(post("/api/microservicios/tickets/liberar")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(validPayload))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.success").value(false));
     }
 }

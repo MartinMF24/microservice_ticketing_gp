@@ -1,5 +1,6 @@
 package com.uade.microservices.ticketing.service;
 
+import com.uade.microservices.ticketing.dto.response.LiberacionEntradaResponseDto;
 import com.uade.microservices.ticketing.dto.response.ReservaEntradaResponseDto;
 import com.uade.microservices.ticketing.model.EntradaGrada;
 import com.uade.microservices.ticketing.model.EventoF1;
@@ -106,6 +107,58 @@ public class TicketingReservationService {
                 precioTotal,
                 "SUCCESS",
                 "Reserva confirmada exitosamente en el sistema de ticketing F1 (SOAP).",
+                OffsetDateTime.now()
+        );
+    }
+
+    /**
+     * Ejecuta la liberación (compensación) de entradas en el sistema SOAP a partir del UUID de Supabase.
+     * NO modifica la base de datos de Supabase.
+     *
+     * @param idEntrada Identificador UUID de la entrada en public.entradas_gradas (Supabase).
+     * @param cantidad  Cantidad de asientos a liberar (1..100).
+     * @return DTO con la confirmación de liberación emitida por el servicio SOAP.
+     */
+    @Transactional(readOnly = true)
+    public LiberacionEntradaResponseDto liberar(UUID idEntrada, int cantidad) {
+        if (idEntrada == null) {
+            throw new IllegalArgumentException("El identificador de la entrada (idEntrada) no puede ser nulo.");
+        }
+        if (cantidad <= 0) {
+            throw new IllegalArgumentException("La cantidad a liberar debe ser mayor a 0 (recibido: " + cantidad + ").");
+        }
+        if (cantidad > 100) {
+            throw new IllegalArgumentException("La cantidad a liberar no puede superar el máximo de 100 entradas por operación (recibido: " + cantidad + ").");
+        }
+
+        log.info("Procesando liberación SOAP para idEntrada={} con cantidad={}", idEntrada, cantidad);
+
+        EntradaGrada entrada = entradaGradaRepository.findById(idEntrada)
+                .orElseThrow(() -> new ResourceNotFoundException("Entrada", "id", idEntrada));
+
+        String nombreTribuna = entrada.getNombreTribuna();
+        UUID idEvento = entrada.getIdEvento();
+
+        ResolvedEventInfo eventInfo = resolveCodigoEvento(idEvento);
+        String codigoEvento = eventInfo.codigoEvento();
+        String carrera = eventInfo.carrera();
+
+        String codigoConfirmacion = ticketingClientService.liberarEntradas(codigoEvento, nombreTribuna, cantidad);
+
+        log.info("Liberación exitosa en SOAP con confirmación='{}' para {} - '{}'. (Base de datos Supabase preservada sin cambios)",
+                codigoConfirmacion, codigoEvento, nombreTribuna);
+
+        return new LiberacionEntradaResponseDto(
+                codigoConfirmacion,
+                entrada.getIdEntrada(),
+                entrada.getIdEvento(),
+                codigoEvento,
+                carrera,
+                nombreTribuna,
+                entrada.getTipo(),
+                cantidad,
+                "RELEASED",
+                "Liberación confirmada exitosamente en el sistema de ticketing F1 (SOAP).",
                 OffsetDateTime.now()
         );
     }

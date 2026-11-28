@@ -1,11 +1,13 @@
 package com.uade.microservices.ticketing.service;
 
 import com.uade.microservices.ticketing.adapter.TicketingAdapter;
+import com.uade.microservices.ticketing.dto.response.TicketingSyncAllSummaryDto;
 import com.uade.microservices.ticketing.dto.response.TicketingSyncResultDto;
 import com.uade.microservices.ticketing.model.Circuito;
 import com.uade.microservices.ticketing.model.Ciudad;
 import com.uade.microservices.ticketing.model.EntradaGrada;
 import com.uade.microservices.ticketing.model.EventoF1;
+import com.uade.microservices.ticketing.model.GranPremioTarget;
 import com.uade.microservices.ticketing.repository.EntradaGradaRepository;
 import com.uade.microservices.ticketing.repository.EventoF1Repository;
 import java.math.BigDecimal;
@@ -196,7 +198,94 @@ class TicketingSyncServiceTest {
                 IllegalArgumentException.class,
                 () -> ticketingSyncService.syncTicketsByEvent("F1-2026-MAD' OR '1'='1")
         );
+        org.junit.jupiter.api.Assertions.assertThrows(
+                IllegalArgumentException.class,
+                () -> ticketingSyncService.syncTicketsByEvent(null)
+        );
+        org.junit.jupiter.api.Assertions.assertThrows(
+                IllegalArgumentException.class,
+                () -> ticketingSyncService.syncTicketsByEvent("   ")
+        );
         verify(ticketingClientService, never()).extractEntradas(any());
         verify(entradaGradaRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("syncTicketsByEvent: cuando SOAP retorna lista vacía devuelve estado WARNING")
+    void shouldReturnWarningWhenSoapReturnsEmptyList() {
+        when(ticketingClientService.extractEntradas("F1-2026-MAD")).thenReturn(List.of());
+
+        TicketingSyncResultDto result = ticketingSyncService.syncTicketsByEvent("F1-2026-MAD");
+
+        assertEquals("WARNING", result.estado());
+        assertEquals(0, result.totalEntradasExtraidas());
+        verify(entradaGradaRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("resolveEventoId: usa UUID preconfigurado si existsById retorna true, o búsqueda global y fallback")
+    void shouldResolveEventoIdViaPredefinedGlobalAndFallback() {
+        UUID madridId = GranPremioTarget.MADRID.getEventoId();
+        when(eventoF1Repository.existsById(madridId)).thenReturn(true);
+        assertEquals(madridId, ticketingSyncService.resolveEventoId("F1-2026-MAD", List.of()));
+
+        // Búsqueda global cuando temporada no tiene resultados
+        when(eventoF1Repository.existsById(madridId)).thenReturn(false);
+        when(eventoF1Repository.findByTemporadaWithCircuitoAndCiudad(2026)).thenReturn(List.of());
+        when(eventoF1Repository.findAllWithCircuitoAndCiudad()).thenReturn(List.of(mockEvento));
+        assertEquals(mockEventoId, ticketingSyncService.resolveEventoId("F1-2026-MAD", List.of()));
+
+        // Fallback a UUID del catálogo cuando tampoco está en búsqueda global
+        when(eventoF1Repository.findAllWithCircuitoAndCiudad()).thenReturn(List.of());
+        assertEquals(madridId, ticketingSyncService.resolveEventoId("F1-2026-MAD", List.of()));
+    }
+
+    @Test
+    @DisplayName("resolveEventoId: lanza IllegalStateException para evento canónico desconocido sin registro en BD")
+    void shouldThrowIllegalStateWhenUnknownCanonicalEventNotInDb() {
+        when(eventoF1Repository.findByTemporadaWithCircuitoAndCiudad(2029)).thenReturn(List.of());
+        when(eventoF1Repository.findAllWithCircuitoAndCiudad()).thenReturn(List.of());
+
+        org.junit.jupiter.api.Assertions.assertThrows(
+                IllegalStateException.class,
+                () -> ticketingSyncService.resolveEventoId("F1-2029-XYZ", List.of())
+        );
+    }
+
+    @Test
+    @DisplayName("syncAllTickets: procesa todos los Grandes Premios aislando fallos y warnings")
+    void shouldSyncAllTicketsWithFaultIsolation() {
+        InventarioGrada grada = new InventarioGrada();
+        grada.setCodigoEvento("F1-2026-MAD");
+        grada.setCarrera("Madrid");
+        grada.setTribuna("Pelouse");
+        grada.setCategoria("General");
+        grada.setPrecioUsd(new BigDecimal("200.00"));
+        grada.setStock(1000);
+
+        when(ticketingClientService.extractEntradas(any())).thenAnswer(inv -> {
+            String code = inv.getArgument(0);
+            if ("F1-2026-MAD".equals(code)) {
+                return List.of(grada);
+            }
+            if ("F1-2026-BAK".equals(code)) {
+                throw new RuntimeException("Simulated SOAP failure");
+            }
+            return List.of();
+        });
+        when(eventoF1Repository.existsById(GranPremioTarget.MADRID.getEventoId())).thenReturn(true);
+        when(entradaGradaRepository.findByIdEventoAndNombreTribunaIgnoreCase(any(), any())).thenReturn(Optional.empty());
+        when(entradaGradaRepository.save(any(EntradaGrada.class))).thenAnswer(inv -> {
+            EntradaGrada e = inv.getArgument(0);
+            e.setIdEntrada(UUID.randomUUID());
+            return e;
+        });
+
+        TicketingSyncAllSummaryDto summary = ticketingSyncService.syncAllTickets();
+
+        assertEquals(GranPremioTarget.values().length, summary.totalEventosProcesados());
+        assertEquals(1, summary.eventosExitosos());
+        assertEquals(GranPremioTarget.values().length - 1, summary.eventosConError());
+        assertEquals(1, summary.totalEntradasCreadas());
     }
 }

@@ -3,27 +3,38 @@ package com.uade.microservices.ticketing.service;
 import com.uade.microservices.ticketing.config.TicketingSoapProperties;
 import com.uade.microservices.ticketing.model.GranPremioTarget;
 import com.uade.microservices.ticketing.shared.exception.StockInsuficienteException;
+import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerConfig;
+import io.github.resilience4j.retry.Retry;
+import io.github.resilience4j.retry.RetryConfig;
 import jakarta.xml.ws.WebServiceException;
 import jakarta.xml.ws.soap.SOAPFaultException;
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import soap.ticketing.f1.legacy.ConsultarDisponibilidadRequest;
 import soap.ticketing.f1.legacy.ConsultarDisponibilidadResponse;
 import soap.ticketing.f1.legacy.F1TicketingSoapPort;
 import soap.ticketing.f1.legacy.InventarioGrada;
+import soap.ticketing.f1.legacy.LiberarEntradasRequest;
+import soap.ticketing.f1.legacy.LiberarEntradasResponse;
 import soap.ticketing.f1.legacy.ReservarEntradasRequest;
 import soap.ticketing.f1.legacy.ReservarEntradasResponse;
 import soap.ticketing.f1.legacy.SinStockFault_Exception;
 
 /**
- * Fase EXTRACT del módulo ETL.
- * Se encarga de consumir la operación SOAP consultarDisponibilidad(codigoEvento)
- * del servicio legado F1 Ticketing a través del cliente JAX-WS stub.
+ * Fase EXTRACT del módulo ETL y cliente SOAP resiliente (CircuitBreaker + Retry)
+ * para consumir consultarDisponibilidad, reservarEntradas y liberarEntradas
+ * del servicio legado F1 Ticketing.
  */
 @Service
 public class TicketingClientService {
@@ -32,10 +43,50 @@ public class TicketingClientService {
 
     private final F1TicketingSoapPort soapPort;
     private final TicketingSoapProperties properties;
+    private final CircuitBreaker soapCircuitBreaker;
+    private final Retry soapRetry;
 
+    @Autowired
     public TicketingClientService(F1TicketingSoapPort soapPort, TicketingSoapProperties properties) {
+        this(soapPort, properties, createDefaultCircuitBreaker(), createDefaultRetry());
+    }
+
+    TicketingClientService(
+            F1TicketingSoapPort soapPort,
+            TicketingSoapProperties properties,
+            CircuitBreaker soapCircuitBreaker,
+            Retry soapRetry) {
         this.soapPort = soapPort;
         this.properties = properties;
+        this.soapCircuitBreaker = soapCircuitBreaker;
+        this.soapRetry = soapRetry;
+    }
+
+    private static CircuitBreaker createDefaultCircuitBreaker() {
+        CircuitBreakerConfig config = CircuitBreakerConfig.custom()
+                .slidingWindowSize(4)
+                .minimumNumberOfCalls(4)
+                .failureRateThreshold(50)
+                .waitDurationInOpenState(Duration.ofSeconds(30))
+                .ignoreExceptions(StockInsuficienteException.class, IllegalArgumentException.class)
+                .build();
+        return CircuitBreaker.of("ticketingSoap", config);
+    }
+
+    private static Retry createDefaultRetry() {
+        RetryConfig config = RetryConfig.custom()
+                .maxAttempts(2)
+                .waitDuration(Duration.ofMillis(200))
+                .ignoreExceptions(
+                        StockInsuficienteException.class,
+                        IllegalArgumentException.class,
+                        CallNotPermittedException.class)
+                .build();
+        return Retry.of("ticketingSoap", config);
+    }
+
+    CircuitBreaker getSoapCircuitBreaker() {
+        return soapCircuitBreaker;
     }
 
     /**
@@ -52,20 +103,26 @@ public class TicketingClientService {
         String codigoNormalizado = codigoEvento.trim().toUpperCase();
         log.info("Ejecutando llamada SOAP consultarDisponibilidad para codigoEvento: {}", codigoNormalizado);
 
+        Supplier<List<InventarioGrada>> decoratedSupplier = Retry.decorateSupplier(
+                soapRetry,
+                CircuitBreaker.decorateSupplier(soapCircuitBreaker, () -> {
+                    ConsultarDisponibilidadRequest request = new ConsultarDisponibilidadRequest();
+                    request.setCodigoEvento(codigoNormalizado);
+
+                    ConsultarDisponibilidadResponse response = soapPort.consultarDisponibilidad(request);
+
+                    if (response != null && response.getGradas() != null && !response.getGradas().isEmpty()) {
+                        log.info("Llamada SOAP exitosa para {}: {} gradas obtenidas",
+                                codigoNormalizado, response.getGradas().size());
+                        return response.getGradas();
+                    }
+
+                    log.warn("El servicio SOAP respondió pero no retornó gradas para el evento {}", codigoNormalizado);
+                    return Collections.emptyList();
+                }));
+
         try {
-            ConsultarDisponibilidadRequest request = new ConsultarDisponibilidadRequest();
-            request.setCodigoEvento(codigoNormalizado);
-
-            ConsultarDisponibilidadResponse response = soapPort.consultarDisponibilidad(request);
-
-            if (response != null && response.getGradas() != null && !response.getGradas().isEmpty()) {
-                log.info("Llamada SOAP exitosa para {}: {} gradas obtenidas", codigoNormalizado, response.getGradas().size());
-                return response.getGradas();
-            }
-
-            log.warn("El servicio SOAP respondió pero no retornó gradas para el evento {}", codigoNormalizado);
-            return Collections.emptyList();
-
+            return decoratedSupplier.get();
         } catch (Exception ex) {
             log.error("Fallo al consumir la operación SOAP consultarDisponibilidad para {}: {}",
                     codigoNormalizado, ex.getMessage());
@@ -84,7 +141,7 @@ public class TicketingClientService {
      * Genera datos de contingencia estrictamente alineados con el catálogo de f1-ticketing-legacy-soap (data.sql)
      * asegurando que los nombres de las tribunas y los números de stock coincidan 100% con el sistema SOAP.
      */
-    private List<InventarioGrada> generateFallbackGradas(String codigoEvento) {
+    List<InventarioGrada> generateFallbackGradas(String codigoEvento) {
         String codigoNormalizado = codigoEvento.trim().toUpperCase();
 
         return switch (codigoNormalizado) {
@@ -229,16 +286,145 @@ public class TicketingClientService {
 
     /**
      * Consume la operación SOAP reservarEntradas(codigoEvento, tribuna, cantidad) del sistema legado F1.
-     * Esta operación modifica el stock directamente en el sistema legado SOAP y genera un código de confirmación.
-     *
-     * @param codigoEvento Código del evento legado (ej: "F1-2026-MAD").
-     * @param tribuna      Nombre exacto de la tribuna (ej: "Paddock Club Madrid").
-     * @param cantidad     Cantidad de entradas solicitadas (> 0).
-     * @return Código alfanumérico de confirmación emitido por el servicio SOAP (ej: "TKT-99812").
-     * @throws StockInsuficienteException si el servicio SOAP rechaza la reserva por falta de stock.
-     * @throws WebServiceException        si ocurre un fallo de comunicación o red con el servicio SOAP.
      */
     public String reservarEntradas(String codigoEvento, String tribuna, int cantidad) {
+        validateOperationParams(codigoEvento, tribuna, cantidad);
+
+        String codigoNormalizado = codigoEvento.trim().toUpperCase();
+        String tribunaNormalizada = tribuna.trim();
+        log.info("Invocando operación SOAP reservarEntradas: evento={}, tribuna='{}', cantidad={}",
+                codigoNormalizado, tribunaNormalizada, cantidad);
+
+        Supplier<String> decoratedSupplier = Retry.decorateSupplier(
+                soapRetry,
+                CircuitBreaker.decorateSupplier(soapCircuitBreaker, () -> {
+                    try {
+                        ReservarEntradasRequest request = new ReservarEntradasRequest();
+                        request.setCodigoEvento(codigoNormalizado);
+                        request.setTribuna(tribunaNormalizada);
+                        request.setCantidad(cantidad);
+
+                        ReservarEntradasResponse response = soapPort.reservarEntradas(request);
+
+                        if (response != null && response.getCodigoConfirmacion() != null
+                                && !response.getCodigoConfirmacion().isBlank()) {
+                            String codigoConfirmacion = response.getCodigoConfirmacion().trim();
+                            log.info("Reserva exitosa en SOAP para {} - '{}': códigoConfirmación={}",
+                                    codigoNormalizado, tribunaNormalizada, codigoConfirmacion);
+                            return codigoConfirmacion;
+                        }
+
+                        log.warn("El servicio SOAP respondió pero no retornó un código de confirmación para {} - '{}'",
+                                codigoNormalizado, tribunaNormalizada);
+                        throw new WebServiceException("El servicio SOAP no retornó un código de confirmación para la reserva.");
+
+                    } catch (SinStockFault_Exception ex) {
+                        throw mapSinStockFault(ex);
+                    } catch (SOAPFaultException ex) {
+                        throw mapSoapFaultException(ex, codigoNormalizado, tribunaNormalizada);
+                    } catch (RuntimeException ex) {
+                        if (ex instanceof StockInsuficienteException) {
+                            throw ex;
+                        }
+                        if (isStockInsuficienteException(ex)) {
+                            String cleanMessage = extractStockErrorMessage(ex);
+                            log.warn("Rechazo de reserva en SOAP por falta de stock detectado en excepción anidada: {}", cleanMessage);
+                            throw new StockInsuficienteException(cleanMessage);
+                        }
+                        throw ex;
+                    }
+                }));
+
+        try {
+            return decoratedSupplier.get();
+        } catch (StockInsuficienteException ex) {
+            throw ex;
+        } catch (Exception ex) {
+            log.error("Fallo al consumir la operación SOAP reservarEntradas para {} - '{}': {}",
+                    codigoNormalizado, tribunaNormalizada, ex.getMessage());
+
+            if (properties.isFallbackEnabled()) {
+                String fallbackCode = "TKT-FBK-" + ThreadLocalRandom.current().nextInt(10000, 99999);
+                log.warn("Fallback de contingencia activado: generando código de confirmación simulado '{}'", fallbackCode);
+                return fallbackCode;
+            }
+
+            throw new WebServiceException("No se pudo ejecutar la reserva en el servicio SOAP para '"
+                    + codigoNormalizado + " / " + tribunaNormalizada + "': " + ex.getMessage(), ex);
+        }
+    }
+
+    /**
+     * Consume la operación SOAP liberarEntradas(codigoEvento, tribuna, cantidad) del sistema legado F1 (compensación).
+     */
+    public String liberarEntradas(String codigoEvento, String tribuna, int cantidad) {
+        validateOperationParams(codigoEvento, tribuna, cantidad);
+
+        String codigoNormalizado = codigoEvento.trim().toUpperCase();
+        String tribunaNormalizada = tribuna.trim();
+        log.info("Invocando operación SOAP liberarEntradas: evento={}, tribuna='{}', cantidad={}",
+                codigoNormalizado, tribunaNormalizada, cantidad);
+
+        Supplier<String> decoratedSupplier = Retry.decorateSupplier(
+                soapRetry,
+                CircuitBreaker.decorateSupplier(soapCircuitBreaker, () -> {
+                    try {
+                        LiberarEntradasRequest request = new LiberarEntradasRequest();
+                        request.setCodigoEvento(codigoNormalizado);
+                        request.setTribuna(tribunaNormalizada);
+                        request.setCantidad(cantidad);
+
+                        LiberarEntradasResponse response = soapPort.liberarEntradas(request);
+
+                        if (response != null && response.getCodigoConfirmacion() != null
+                                && !response.getCodigoConfirmacion().isBlank()) {
+                            String codigoConfirmacion = response.getCodigoConfirmacion().trim();
+                            log.info("Liberación exitosa en SOAP para {} - '{}': códigoConfirmación={}, stockActualizado={}",
+                                    codigoNormalizado, tribunaNormalizada, codigoConfirmacion, response.getStockActualizado());
+                            return codigoConfirmacion;
+                        }
+
+                        log.warn("El servicio SOAP respondió pero no retornó un código de confirmación de liberación para {} - '{}'",
+                                codigoNormalizado, tribunaNormalizada);
+                        throw new WebServiceException("El servicio SOAP no retornó un código de confirmación para la liberación.");
+
+                    } catch (SinStockFault_Exception ex) {
+                        throw mapSinStockFault(ex);
+                    } catch (SOAPFaultException ex) {
+                        throw mapSoapFaultException(ex, codigoNormalizado, tribunaNormalizada);
+                    } catch (RuntimeException ex) {
+                        if (ex instanceof StockInsuficienteException) {
+                            throw ex;
+                        }
+                        if (isStockInsuficienteException(ex)) {
+                            String cleanMessage = extractStockErrorMessage(ex);
+                            log.warn("Rechazo de liberación en SOAP detectado en excepción anidada: {}", cleanMessage);
+                            throw new StockInsuficienteException(cleanMessage);
+                        }
+                        throw ex;
+                    }
+                }));
+
+        try {
+            return decoratedSupplier.get();
+        } catch (StockInsuficienteException ex) {
+            throw ex;
+        } catch (Exception ex) {
+            log.error("Fallo al consumir la operación SOAP liberarEntradas para {} - '{}': {}",
+                    codigoNormalizado, tribunaNormalizada, ex.getMessage());
+
+            if (properties.isFallbackEnabled()) {
+                String fallbackCode = "REL-FBK-" + ThreadLocalRandom.current().nextInt(10000, 99999);
+                log.warn("Fallback de contingencia activado: generando código de liberación simulado '{}'", fallbackCode);
+                return fallbackCode;
+            }
+
+            throw new WebServiceException("No se pudo ejecutar la liberación en el servicio SOAP para '"
+                    + codigoNormalizado + " / " + tribunaNormalizada + "': " + ex.getMessage(), ex);
+        }
+    }
+
+    private void validateOperationParams(String codigoEvento, String tribuna, int cantidad) {
         if (codigoEvento == null || codigoEvento.isBlank()) {
             throw new IllegalArgumentException("El código del evento no puede ser nulo ni vacío.");
         }
@@ -248,82 +434,38 @@ public class TicketingClientService {
         if (cantidad <= 0) {
             throw new IllegalArgumentException("La cantidad solicitada debe ser mayor a 0.");
         }
+    }
 
-        String codigoNormalizado = codigoEvento.trim().toUpperCase();
-        String tribunaNormalizada = tribuna.trim();
-        log.info("Invocando operación SOAP reservarEntradas: evento={}, tribuna='{}', cantidad={}",
-                codigoNormalizado, tribunaNormalizada, cantidad);
+    private StockInsuficienteException mapSinStockFault(SinStockFault_Exception ex) {
+        String errorMsg = (ex.getFaultInfo() != null && ex.getFaultInfo().getMensaje() != null)
+                ? ex.getFaultInfo().getMensaje()
+                : ex.getMessage();
+        String errorCode = (ex.getFaultInfo() != null && ex.getFaultInfo().getCodigoError() != null)
+                ? ex.getFaultInfo().getCodigoError()
+                : "SIN_STOCK";
 
-        try {
-            ReservarEntradasRequest request = new ReservarEntradasRequest();
-            request.setCodigoEvento(codigoNormalizado);
-            request.setTribuna(tribunaNormalizada);
-            request.setCantidad(cantidad);
+        log.warn("Rechazo de operación en SOAP [{}]: {}", errorCode, errorMsg);
+        return new StockInsuficienteException(cleanFaultMessage(errorMsg));
+    }
 
-            ReservarEntradasResponse response = soapPort.reservarEntradas(request);
+    private RuntimeException mapSoapFaultException(
+            SOAPFaultException ex,
+            String codigoNormalizado,
+            String tribunaNormalizada) {
+        String faultString = (ex.getFault() != null && ex.getFault().getFaultString() != null)
+                ? ex.getFault().getFaultString()
+                : ex.getMessage();
 
-            if (response != null && response.getCodigoConfirmacion() != null && !response.getCodigoConfirmacion().isBlank()) {
-                String codigoConfirmacion = response.getCodigoConfirmacion().trim();
-                log.info("Reserva exitosa en SOAP para {} - '{}': códigoConfirmación={}",
-                        codigoNormalizado, tribunaNormalizada, codigoConfirmacion);
-                return codigoConfirmacion;
-            }
-
-            log.warn("El servicio SOAP respondió pero no retornó un código de confirmación para {} - '{}'",
-                    codigoNormalizado, tribunaNormalizada);
-            throw new WebServiceException("El servicio SOAP no retornó un código de confirmación para la reserva.");
-
-        } catch (SinStockFault_Exception ex) {
-            String errorMsg = (ex.getFaultInfo() != null && ex.getFaultInfo().getMensaje() != null)
-                    ? ex.getFaultInfo().getMensaje()
-                    : ex.getMessage();
-            String errorCode = (ex.getFaultInfo() != null && ex.getFaultInfo().getCodigoError() != null)
-                    ? ex.getFaultInfo().getCodigoError()
-                    : "SIN_STOCK";
-
-            log.warn("Rechazo de reserva en SOAP [{}]: {}", errorCode, errorMsg);
-            throw new StockInsuficienteException(cleanFaultMessage(errorMsg));
-
-        } catch (SOAPFaultException ex) {
-            String faultString = (ex.getFault() != null && ex.getFault().getFaultString() != null)
-                    ? ex.getFault().getFaultString()
-                    : ex.getMessage();
-
-            if (isStockInsuficienteMessage(faultString)) {
-                String cleanMessage = cleanFaultMessage(faultString);
-                log.warn("Rechazo de reserva en SOAP por falta de stock (SOAPFault): {}", cleanMessage);
-                throw new StockInsuficienteException(cleanMessage);
-            }
-
-            log.error("Fallo SOAP no catalogado para {} - '{}': {}",
-                    codigoNormalizado, tribunaNormalizada, ex.getMessage(), ex);
-            throw new WebServiceException("Fallo en servicio SOAP para '"
-                    + codigoNormalizado + " / " + tribunaNormalizada + "': " + cleanFaultMessage(faultString), ex);
-
-        } catch (Exception ex) {
-            if (ex instanceof StockInsuficienteException) {
-                throw (StockInsuficienteException) ex;
-            }
-
-            // Detección en cadena de excepciones anidadas
-            if (isStockInsuficienteException(ex)) {
-                String cleanMessage = extractStockErrorMessage(ex);
-                log.warn("Rechazo de reserva en SOAP por falta de stock detectado en excepción anidada: {}", cleanMessage);
-                throw new StockInsuficienteException(cleanMessage);
-            }
-
-            log.error("Fallo al consumir la operación SOAP reservarEntradas para {} - '{}': {}",
-                    codigoNormalizado, tribunaNormalizada, ex.getMessage(), ex);
-
-            if (properties.isFallbackEnabled()) {
-                String fallbackCode = "TKT-FBK-" + java.util.concurrent.ThreadLocalRandom.current().nextInt(10000, 99999);
-                log.warn("Fallback de contingencia activado: generando código de confirmación simulado '{}'", fallbackCode);
-                return fallbackCode;
-            }
-
-            throw new WebServiceException("No se pudo ejecutar la reserva en el servicio SOAP para '"
-                    + codigoNormalizado + " / " + tribunaNormalizada + "': " + ex.getMessage(), ex);
+        if (isStockInsuficienteMessage(faultString)) {
+            String cleanMessage = cleanFaultMessage(faultString);
+            log.warn("Rechazo en SOAP por falta de stock (SOAPFault): {}", cleanMessage);
+            return new StockInsuficienteException(cleanMessage);
         }
+
+        log.error("Fallo SOAP no catalogado para {} - '{}': {}",
+                codigoNormalizado, tribunaNormalizada, ex.getMessage());
+        return new WebServiceException("Fallo en servicio SOAP para '"
+                + codigoNormalizado + " / " + tribunaNormalizada + "': " + cleanFaultMessage(faultString), ex);
     }
 
     private String cleanFaultMessage(String raw) {

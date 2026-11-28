@@ -70,6 +70,26 @@
         </xs:complexType>
       </xs:element>
 
+      <!-- Request / Response para liberarEntradas (compensación aditiva) -->
+      <xs:element name="liberarEntradasRequest">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:element name="codigoEvento" type="xs:string"/>
+            <xs:element name="tribuna" type="xs:string"/>
+            <xs:element name="cantidad" type="xs:int"/>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+
+      <xs:element name="liberarEntradasResponse">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:element name="codigoConfirmacion" type="xs:string"/>
+            <xs:element name="stockActualizado" type="xs:int"/>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+
     </xs:schema>
   </wsdl:types>
 
@@ -93,6 +113,14 @@
     <wsdl:part element="tns:consultarDisponibilidadRequest" name="consultarDisponibilidadRequest"/>
   </wsdl:message>
 
+  <wsdl:message name="liberarEntradasRequest">
+    <wsdl:part element="tns:liberarEntradasRequest" name="liberarEntradasRequest"/>
+  </wsdl:message>
+
+  <wsdl:message name="liberarEntradasResponse">
+    <wsdl:part element="tns:liberarEntradasResponse" name="liberarEntradasResponse"/>
+  </wsdl:message>
+
   <wsdl:portType name="F1TicketingSoapPort">
     <wsdl:operation name="reservarEntradas">
       <wsdl:input message="tns:reservarEntradasRequest" name="reservarEntradasRequest"/>
@@ -102,6 +130,11 @@
     <wsdl:operation name="consultarDisponibilidad">
       <wsdl:input message="tns:consultarDisponibilidadRequest" name="consultarDisponibilidadRequest"/>
       <wsdl:output message="tns:consultarDisponibilidadResponse" name="consultarDisponibilidadResponse"/>
+    </wsdl:operation>
+    <wsdl:operation name="liberarEntradas">
+      <wsdl:input message="tns:liberarEntradasRequest" name="liberarEntradasRequest"/>
+      <wsdl:output message="tns:liberarEntradasResponse" name="liberarEntradasResponse"/>
+      <wsdl:fault message="tns:SinStockFault" name="SinStockFault"/>
     </wsdl:operation>
   </wsdl:portType>
 
@@ -127,6 +160,18 @@
       <wsdl:output name="consultarDisponibilidadResponse">
         <soap:body use="literal"/>
       </wsdl:output>
+    </wsdl:operation>
+    <wsdl:operation name="liberarEntradas">
+      <soap:operation soapAction=""/>
+      <wsdl:input name="liberarEntradasRequest">
+        <soap:body use="literal"/>
+      </wsdl:input>
+      <wsdl:output name="liberarEntradasResponse">
+        <soap:body use="literal"/>
+      </wsdl:output>
+      <wsdl:fault name="SinStockFault">
+        <soap:fault name="SinStockFault" use="literal"/>
+      </wsdl:fault>
     </wsdl:operation>
   </wsdl:binding>
 

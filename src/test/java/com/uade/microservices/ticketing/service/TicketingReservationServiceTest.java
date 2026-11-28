@@ -9,6 +9,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.uade.microservices.ticketing.dto.response.LiberacionEntradaResponseDto;
 import com.uade.microservices.ticketing.dto.response.ReservaEntradaResponseDto;
 import com.uade.microservices.ticketing.model.Circuito;
 import com.uade.microservices.ticketing.model.Ciudad;
@@ -191,5 +192,105 @@ class TicketingReservationServiceTest {
         assertThat(response.codigoConfirmacion()).isEqualTo("TKT-12345");
         assertThat(response.codigoEvento()).isEqualTo("F1-2026-MAD");
         verify(entradaGradaRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("liberar - Debe liberar exitosamente en SOAP y NO modificar la BD de Supabase")
+    void liberar_Exitoso() {
+        EntradaGrada entrada = crearEntradaMock(
+                idEntradaMock,
+                idEventoMadridMock,
+                "Paddock Club Madrid",
+                new BigDecimal("3500.00"),
+                500,
+                "VIP"
+        );
+        when(entradaGradaRepository.findById(idEntradaMock)).thenReturn(Optional.of(entrada));
+        when(ticketingClientService.liberarEntradas("F1-2026-MAD", "Paddock Club Madrid", 3))
+                .thenReturn("REL-77123");
+
+        LiberacionEntradaResponseDto response = reservationService.liberar(idEntradaMock, 3);
+
+        assertThat(response).isNotNull();
+        assertThat(response.codigoConfirmacion()).isEqualTo("REL-77123");
+        assertThat(response.idEntrada()).isEqualTo(idEntradaMock);
+        assertThat(response.idEvento()).isEqualTo(idEventoMadridMock);
+        assertThat(response.codigoEvento()).isEqualTo("F1-2026-MAD");
+        assertThat(response.carrera()).isEqualTo("Madrid");
+        assertThat(response.nombreTribuna()).isEqualTo("Paddock Club Madrid");
+        assertThat(response.tipo()).isEqualTo("VIP");
+        assertThat(response.cantidadLiberada()).isEqualTo(3);
+        assertThat(response.estado()).isEqualTo("RELEASED");
+        assertThat(response.timestamp()).isNotNull();
+
+        verify(entradaGradaRepository, never()).save(any());
+        verify(entradaGradaRepository, never()).saveAll(any());
+    }
+
+    @Test
+    @DisplayName("liberar - Debe validar idEntrada nulo y cantidad inválida (<=0 o >100)")
+    void liberar_ParametrosInvalidos() {
+        assertThatThrownBy(() -> reservationService.liberar(null, 2))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> reservationService.liberar(idEntradaMock, 0))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> reservationService.liberar(idEntradaMock, -2))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> reservationService.liberar(idEntradaMock, 101))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        verify(ticketingClientService, never()).liberarEntradas(anyString(), anyString(), anyInt());
+    }
+
+    @Test
+    @DisplayName("liberar - Debe lanzar ResourceNotFoundException si la entrada no existe")
+    void liberar_EntradaNoEncontrada() {
+        UUID idDesconocido = UUID.randomUUID();
+        when(entradaGradaRepository.findById(idDesconocido)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> reservationService.liberar(idDesconocido, 2))
+                .isInstanceOf(ResourceNotFoundException.class);
+
+        verify(ticketingClientService, never()).liberarEntradas(anyString(), anyString(), anyInt());
+    }
+
+    @Test
+    @DisplayName("reservar - Inferencia heurística cuando el evento de BD no está en GranPremioTarget y precio nulo")
+    void reservar_InferenciaHeuristicaYEventoNoEncontrado() {
+        UUID idEventoHeuristico = UUID.randomUUID();
+        EntradaGrada entrada = crearEntradaMock(idEntradaMock, idEventoHeuristico, "Grada Norte", null, 10, "General");
+        when(entradaGradaRepository.findById(idEntradaMock)).thenReturn(Optional.of(entrada));
+
+        Ciudad ciudad = new Ciudad(UUID.randomUUID(), "Valencia");
+        Circuito circuito = new Circuito(UUID.randomUUID(), "Valencia Street", ciudad.getIdCiudad());
+        circuito.setCiudad(ciudad);
+        EventoF1 evento = new EventoF1(idEventoHeuristico, 2029, LocalDate.now(), LocalDate.now(), "Activo", circuito.getIdCircuito());
+        evento.setCircuito(circuito);
+
+        when(eventoF1Repository.findByIdWithCircuitoAndCiudad(idEventoHeuristico)).thenReturn(Optional.of(evento));
+        when(ticketingClientService.reservarEntradas("F1-2029-VAL", "Grada Norte", 2)).thenReturn("TKT-HEUR-1");
+
+        ReservaEntradaResponseDto response = reservationService.reservar(idEntradaMock, 2);
+        assertThat(response.codigoEvento()).isEqualTo("F1-2029-VAL");
+        assertThat(response.precioUnitarioUsd()).isEqualByComparingTo("0");
+        assertThat(response.precioTotalUsd()).isEqualByComparingTo("0");
+
+        // Evento sin circuito/ciudad y temporada nula -> default "F1-2026-GP"
+        UUID idEventoSinCircuito = UUID.randomUUID();
+        EntradaGrada entrada2 = crearEntradaMock(idEntradaMock, idEventoSinCircuito, "Grada Sur", BigDecimal.TEN, 10, "General");
+        when(entradaGradaRepository.findById(idEntradaMock)).thenReturn(Optional.of(entrada2));
+        EventoF1 eventoSinCircuito = new EventoF1(idEventoSinCircuito, null, LocalDate.now(), LocalDate.now(), "Activo", UUID.randomUUID());
+        when(eventoF1Repository.findByIdWithCircuitoAndCiudad(idEventoSinCircuito)).thenReturn(Optional.of(eventoSinCircuito));
+        when(ticketingClientService.liberarEntradas("F1-2026-GP", "Grada Sur", 1)).thenReturn("REL-GP-1");
+
+        LiberacionEntradaResponseDto rel = reservationService.liberar(idEntradaMock, 1);
+        assertThat(rel.codigoEvento()).isEqualTo("F1-2026-GP");
+
+        // Evento no existe en eventoF1Repository -> ResourceNotFoundException
+        when(eventoF1Repository.findByIdWithCircuitoAndCiudad(idEventoSinCircuito)).thenReturn(Optional.empty());
+        assertThatThrownBy(() -> reservationService.reservar(idEntradaMock, 1))
+                .isInstanceOf(ResourceNotFoundException.class);
+        assertThatThrownBy(() -> reservationService.reservar(null, 1))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 }
