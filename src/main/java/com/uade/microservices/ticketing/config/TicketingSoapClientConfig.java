@@ -39,8 +39,8 @@ public class TicketingSoapClientConfig {
      * y Server-Side Request Forgery (SSRF) vía DTDs o esquemas externos remotos.
      */
     public static void applyXmlSecurityHardening() {
-        System.setProperty("javax.xml.accessExternalDTD", "file,jar");
-        System.setProperty("javax.xml.accessExternalSchema", "file,jar");
+        System.setProperty("javax.xml.accessExternalDTD", "");
+        System.setProperty("javax.xml.accessExternalSchema", "");
     }
 
     /**
@@ -114,6 +114,16 @@ public class TicketingSoapClientConfig {
         // Acotar timeouts efectivos <= 5000 ms (5 segundos)
         int effectiveConnectTimeout = clampTimeout(properties.getConnectTimeout(), 4000);
         int effectiveReadTimeout = clampTimeout(properties.getReadTimeout(), MAX_SOAP_TIMEOUT_MS);
+
+        // Validar e inicializar factorías seguras anti-XXE y propagar propiedades al RequestContext
+        try {
+            createSecureDocumentBuilderFactory();
+            createSecureXmlInputFactory();
+        } catch (ParserConfigurationException ex) {
+            throw new IllegalStateException("No se pudo inicializar el endurecimiento XML anti-XXE", ex);
+        }
+        bp.getRequestContext().put(XMLConstants.ACCESS_EXTERNAL_DTD, "");
+        bp.getRequestContext().put(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
 
         // Timeouts estándar Jakarta XML-WS y runtime Metro (com.sun.xml.ws)
         bp.getRequestContext().put("jakarta.xml.ws.client.connectionTimeout", effectiveConnectTimeout);

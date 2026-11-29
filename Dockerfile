@@ -19,8 +19,12 @@ RUN mvn clean package -DskipTests
 FROM eclipse-temurin:21-jre-alpine
 WORKDIR /app
 
+RUN addgroup -S appgroup && adduser -S appuser -G appgroup
+
 # Copiar el ejecutable generado en la etapa anterior
-COPY --from=build /app/target/microservice-ticketing-gp-*.jar app.jar
+COPY --from=build --chown=appuser:appgroup /app/target/microservice-ticketing-gp-*.jar app.jar
+
+USER appuser
 
 # Optimización estricta de memoria para el contenedor en Render (Plan Free 512 MB RAM):
 # -XX:+UseSerialGC: Recolector de basura ligero de bajo overhead.

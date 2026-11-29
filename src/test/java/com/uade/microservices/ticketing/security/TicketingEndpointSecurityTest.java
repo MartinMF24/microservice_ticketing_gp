@@ -12,6 +12,7 @@ import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -117,8 +118,10 @@ class TicketingEndpointSecurityTest {
         assertSecurityHeaders(mockMvc.perform(get("/")).andExpect(status().isOk()));
         assertSecurityHeaders(mockMvc.perform(get("/favicon.ico")).andExpect(status().isNoContent()));
         assertSecurityHeaders(mockMvc.perform(get("/api/microservicios/sync-tickets/catalog")).andExpect(status().isOk()));
-        assertSecurityHeaders(mockMvc.perform(post("/api/microservicios/sync-tickets/all")).andExpect(status().isOk()));
-        assertSecurityHeaders(mockMvc.perform(post("/api/microservicios/sync-tickets/F1-2026-MAD")).andExpect(status().isOk()));
+        assertSecurityHeaders(mockMvc.perform(post("/api/microservicios/sync-tickets/all")
+                .header("X-User-Role", "ADMIN")).andExpect(status().isOk()));
+        assertSecurityHeaders(mockMvc.perform(post("/api/microservicios/sync-tickets/F1-2026-MAD")
+                .header("X-User-Role", "ADMIN")).andExpect(status().isOk()));
         assertSecurityHeaders(mockMvc.perform(post("/api/microservicios/tickets/reservar")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"idEntrada\":\"55555555-0000-4000-8000-000000000003\",\"cantidad\":2}"))
@@ -218,12 +221,14 @@ class TicketingEndpointSecurityTest {
                 .andExpect(jsonPath("$.success").value(true));
 
         mockMvc.perform(post("/api/microservicios/sync-tickets/all")
-                        .header("X-API-Key", TEST_API_KEY))
+                        .header("X-API-Key", TEST_API_KEY)
+                        .header("X-User-Role", "ADMIN"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true));
 
         mockMvc.perform(post("/api/microservicios/sync-tickets/F1-2026-MAD")
-                        .header("X-API-Key", TEST_API_KEY))
+                        .header("X-API-Key", TEST_API_KEY)
+                        .header("X-User-Role", "ADMIN"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true));
 
@@ -269,6 +274,7 @@ class TicketingEndpointSecurityTest {
 
         for (String payload : maliciousPayloads) {
             mockMvc.perform(post("/api/microservicios/sync-tickets/{codigoEvento}", payload)
+                            .header("X-User-Role", "ADMIN")
                             .contentType(MediaType.APPLICATION_JSON))
                     .andExpect(status().isBadRequest())
                     .andExpect(jsonPath("$.success").value(false));
@@ -290,7 +296,8 @@ class TicketingEndpointSecurityTest {
         );
         when(syncService.syncTicketsByEvent("F1-2026-MAD")).thenThrow(dbEx);
 
-        mockMvc.perform(post("/api/microservicios/sync-tickets/F1-2026-MAD"))
+        mockMvc.perform(post("/api/microservicios/sync-tickets/F1-2026-MAD")
+                        .header("X-User-Role", "ADMIN"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.success").value(false))
                 .andExpect(jsonPath("$.message", not(containsString("entradas_gradas_tipo_check"))))
@@ -306,7 +313,8 @@ class TicketingEndpointSecurityTest {
         );
         when(syncService.syncAllTickets()).thenThrow(txEx);
 
-        mockMvc.perform(post("/api/microservicios/sync-tickets/all"))
+        mockMvc.perform(post("/api/microservicios/sync-tickets/all")
+                        .header("X-User-Role", "ADMIN"))
                 .andExpect(status().isServiceUnavailable())
                 .andExpect(jsonPath("$.success").value(false))
                 .andExpect(jsonPath("$.message", not(containsString("6543"))))
@@ -337,7 +345,8 @@ class TicketingEndpointSecurityTest {
         when(syncService.syncTicketsByEvent("F1-2026-MAD"))
                 .thenThrow(new WebServiceException("Failed to access WSDL at http://internal-soap-host:8080/ws/ticketing.wsdl"));
 
-        mockMvc.perform(post("/api/microservicios/sync-tickets/F1-2026-MAD"))
+        mockMvc.perform(post("/api/microservicios/sync-tickets/F1-2026-MAD")
+                        .header("X-User-Role", "ADMIN"))
                 .andExpect(status().isBadGateway())
                 .andExpect(jsonPath("$.success").value(false))
                 .andExpect(jsonPath("$.message", not(containsString("internal-soap-host"))))
@@ -402,11 +411,30 @@ class TicketingEndpointSecurityTest {
 
         verify(syncService, never()).syncAllTickets();
 
-        // Administrador con clave administrativa -> 200 OK
+        // Administrador con clave administrativa y rol ADMIN -> 200 OK
         mockMvc.perform(post("/api/microservicios/sync-tickets/all")
-                        .header("X-API-Key", adminKey))
+                        .header("X-API-Key", adminKey)
+                        .header("X-User-Role", "ADMIN"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true));
+    }
+
+    @Test
+    @DisplayName("OWASP API5 (BFLA deny-by-default): POST /sync-tickets/all sin X-User-Role debe devolver 403 y application/problem+json incluso con adminApiKey válida")
+    void adminSyncEndpoints_WithoutUserRoleHeader_ShouldReturn403ProblemJson() throws Exception {
+        String adminKey = "admin-master-f1-sync-key-2026";
+        securityProperties.setApiKeyEnabled(true);
+        securityProperties.setAdminApiKey(adminKey);
+
+        mockMvc.perform(post("/api/microservicios/sync-tickets/all")
+                        .header("X-API-Key", adminKey))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.status").value(403))
+                .andExpect(jsonPath("$.type").value("urn:problem-type:403"));
+
+        verify(syncService, never()).syncAllTickets();
     }
 
     // =========================================================================

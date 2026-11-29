@@ -64,18 +64,145 @@ jobs:
   newman-contract:
     runs-on: ubuntu-latest
     needs: build-and-test
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: ticketing_ci
+          POSTGRES_USER: ci_user
+          POSTGRES_PASSWORD: ci_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U ci_user -d ticketing_ci"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
     steps:
       - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+          cache: 'maven'
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '20'
 
-      - name: Install Newman and Validate Postman Collection
+      - name: Install Newman and PostgreSQL client
         run: |
           npm install -g newman
-          node -e "const c = require('./postman/ticketing-api.postman_collection.json'); if (!c.item || c.item.length < 5) process.exit(1); console.log('Validated Postman collection with ' + c.item.length + ' requests');"
+          sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client
+
+      - name: Build JAR and Run Real Newman Contract Tests
+        run: |
+          chmod +x mvnw
+          ./mvnw -q -B package -DskipTests
+
+          cat << 'EOF' > /tmp/soap-mock.js
+          const http = require('http');
+          const server = http.createServer((req, res) => {
+            let body = '';
+            req.on('data', chunk => { body += chunk.toString(); });
+            req.on('end', () => {
+              let soapBody = '';
+              if (body.includes('consultarDisponibilidadRequest')) {
+                soapBody = '<ns:consultarDisponibilidadResponse xmlns:ns="http://f1.ticketing.soap/legacy">' +
+                  '<ns:gradas>' +
+                  '<ns:id>1</ns:id>' +
+                  '<ns:codigoEvento>F1-2026-MAD</ns:codigoEvento>' +
+                  '<ns:carrera>Madrid</ns:carrera>' +
+                  '<ns:fechaCarrera>2026-09-11</ns:fechaCarrera>' +
+                  '<ns:tribuna>Paddock Club Madrid</ns:tribuna>' +
+                  '<ns:categoria>VIP</ns:categoria>' +
+                  '<ns:precioUsd>3500.00</ns:precioUsd>' +
+                  '<ns:stock>500</ns:stock>' +
+                  '</ns:gradas>' +
+                  '</ns:consultarDisponibilidadResponse>';
+              } else if (body.includes('reservarEntradasRequest')) {
+                soapBody = '<ns:reservarEntradasResponse xmlns:ns="http://f1.ticketing.soap/legacy">' +
+                  '<ns:codigoConfirmacion>TKT-12345</ns:codigoConfirmacion>' +
+                  '</ns:reservarEntradasResponse>';
+              } else if (body.includes('liberarEntradasRequest')) {
+                soapBody = '<ns:liberarEntradasResponse xmlns:ns="http://f1.ticketing.soap/legacy">' +
+                  '<ns:codigoConfirmacion>REL-12345</ns:codigoConfirmacion>' +
+                  '<ns:stockActualizado>502</ns:stockActualizado>' +
+                  '</ns:liberarEntradasResponse>';
+              }
+              const xml = '<?xml version="1.0" encoding="UTF-8"?>' +
+                '<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/">' +
+                '<soapenv:Body>' + soapBody + '</soapenv:Body></soapenv:Envelope>';
+              res.writeHead(200, { 'Content-Type': 'text/xml; charset=utf-8' });
+              res.end(xml);
+            });
+          });
+          server.listen(8099, '127.0.0.1', () => console.log('SOAP mock listening on 8099'));
+          EOF
+
+          node /tmp/soap-mock.js &
+          MOCK_PID=$!
+
+          JAR_FILE=$(ls target/microservice-ticketing-gp-*.jar | head -n 1)
+          PORT=8083 \
+          SPRING_DATASOURCE_URL=jdbc:postgresql://localhost:5432/ticketing_ci \
+          SPRING_DATASOURCE_USERNAME=ci_user \
+          SPRING_DATASOURCE_PASSWORD=ci_password \
+          SPRING_JPA_HIBERNATE_DDL_AUTO=create-drop \
+          TICKETING_API_KEY_ENABLED=true \
+          TICKETING_API_KEY=test-api-key \
+          TICKETING_ADMIN_API_KEY=test-admin-api-key \
+          TICKETING_WSDL_URL=invalid://use-local-wsdl \
+          TICKETING_SOAP_ENDPOINT_URL=http://127.0.0.1:8099/ws/ticketing \
+          java -jar "$JAR_FILE" > /tmp/ticketing-app.log 2>&1 &
+          APP_PID=$!
+
+          READY=0
+          for i in $(seq 1 60); do
+            if curl -sf http://localhost:8083/actuator/health > /dev/null; then
+              READY=1
+              break
+            fi
+            sleep 2
+          done
+          if [ "$READY" -ne 1 ]; then
+            echo "App failed to start:"
+            cat /tmp/ticketing-app.log
+            kill $APP_PID $MOCK_PID || true
+            exit 1
+          fi
+
+          PGPASSWORD=ci_password psql -h localhost -U ci_user -d ticketing_ci << 'SQL'
+          INSERT INTO ciudades (id_ciudad, nombre)
+          VALUES ('11111111-0000-4000-8000-000000000001', 'Madrid')
+          ON CONFLICT (id_ciudad) DO NOTHING;
+
+          INSERT INTO circuitos (id_circuito, nombre, id_ciudad)
+          VALUES ('22222222-0000-4000-8000-000000000001', 'Circuito de Madrid', '11111111-0000-4000-8000-000000000001')
+          ON CONFLICT (id_circuito) DO NOTHING;
+
+          INSERT INTO eventos_f1 (id_evento, temporada, fecha_inicio, fecha_fin, estado, id_circuito)
+          VALUES ('992ae124-3d59-4adb-9fd2-f0e825c605e8', 2026, '2026-09-11', '2026-09-13', 'PROGRAMADO', '22222222-0000-4000-8000-000000000001')
+          ON CONFLICT (id_evento) DO NOTHING;
+
+          INSERT INTO entradas_gradas (id_entrada, id_evento, nombre_tribuna, precio_usd, stock_disponible, tipo)
+          VALUES ('55555555-0000-4000-8000-000000000003', '992ae124-3d59-4adb-9fd2-f0e825c605e8', 'Paddock Club Madrid', 3500.00, 500, 'VIP')
+          ON CONFLICT (id_entrada) DO NOTHING;
+          SQL
+
+          set +e
+          newman run postman/ticketing-api.postman_collection.json \
+            --env-var "baseUrl=http://localhost:8083" \
+            --env-var "apiKey=test-api-key" \
+            --env-var "adminApiKey=test-admin-api-key"
+          STATUS=$?
+          set -e
+
+          kill $APP_PID $MOCK_PID || true
+          exit $STATUS
 
   security-scan:
     runs-on: ubuntu-latest

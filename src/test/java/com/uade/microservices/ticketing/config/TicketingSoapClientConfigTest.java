@@ -44,6 +44,7 @@ class TicketingSoapClientConfigTest {
         assertEquals(5000, properties.getReadTimeout());
 
         TicketingSoapClientConfig clientConfig = new TicketingSoapClientConfig(properties);
+        assertEquals("", System.getProperty("javax.xml.accessExternalDTD"));
         F1TicketingSoapPort port = clientConfig.f1TicketingSoapPort();
         assertNotNull(port);
 

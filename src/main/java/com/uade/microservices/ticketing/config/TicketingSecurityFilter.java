@@ -55,7 +55,7 @@ public class TicketingSecurityFilter extends OncePerRequestFilter {
         String queryString = request.getQueryString();
         if (containsMaliciousUriCharacters(requestUri) || containsMaliciousUriCharacters(queryString)) {
             log.warn("Petición bloqueada por filtro de seguridad (caracteres maliciosos en URI/Query): method={}, uri={}",
-                    request.getMethod(), requestUri);
+                    request.getMethod(), sanitizeForLog(requestUri));
             writeJsonError(
                     response,
                     HttpStatus.BAD_REQUEST,
@@ -77,7 +77,7 @@ public class TicketingSecurityFilter extends OncePerRequestFilter {
 
                 if (!validStandardKey && !validAdminKey) {
                     log.warn("Acceso no autorizado rechazado (X-API-Key inválida o ausente): method={}, uri={}",
-                            request.getMethod(), requestUri);
+                            request.getMethod(), sanitizeForLog(requestUri));
                     writeJsonError(
                             response,
                             HttpStatus.UNAUTHORIZED,
@@ -91,7 +91,7 @@ public class TicketingSecurityFilter extends OncePerRequestFilter {
             // 4. Control de Autorización a Nivel de Función - BFLA (403 Forbidden)
             if (isAdminSyncMutationEndpoint(request) && !isAuthorizedForAdminSync(request, providedApiKey)) {
                 log.warn("Acceso prohibido por BFLA en endpoint administrativo de sincronización: method={}, uri={}",
-                        request.getMethod(), requestUri);
+                        request.getMethod(), sanitizeForLog(requestUri));
                 writeJsonError(
                         response,
                         HttpStatus.FORBIDDEN,
@@ -106,7 +106,7 @@ public class TicketingSecurityFilter extends OncePerRequestFilter {
                 long retryAfter = Math.max(1L, securityProperties.getRateLimitWindowSeconds());
                 response.setHeader("Retry-After", String.valueOf(retryAfter));
                 log.warn("Límite de tasa excedido (429 Too Many Requests): method={}, uri={}",
-                        request.getMethod(), requestUri);
+                        request.getMethod(), sanitizeForLog(requestUri));
                 writeJsonError(
                         response,
                         HttpStatus.TOO_MANY_REQUESTS,
@@ -130,11 +130,12 @@ public class TicketingSecurityFilter extends OncePerRequestFilter {
 
     private boolean isAuthorizedForAdminSync(HttpServletRequest request, String providedApiKey) {
         String userRole = request.getHeader(USER_ROLE_HEADER);
-        if (userRole != null && !userRole.isBlank()) {
-            String normalizedRole = userRole.trim().toUpperCase(Locale.ROOT);
-            if (!ALLOWED_ADMIN_ROLES.contains(normalizedRole)) {
-                return false;
-            }
+        if (userRole == null || userRole.isBlank()) {
+            return false;
+        }
+        String normalizedRole = userRole.trim().toUpperCase(Locale.ROOT);
+        if (!ALLOWED_ADMIN_ROLES.contains(normalizedRole)) {
+            return false;
         }
 
         String configuredAdminKey = securityProperties.getAdminApiKey();
@@ -255,13 +256,21 @@ public class TicketingSecurityFilter extends OncePerRequestFilter {
         String timestamp = escapeJson(OffsetDateTime.now().toString());
 
         response.setStatus(status);
-        response.setContentType("application/json;charset=UTF-8");
+        response.setContentType("application/problem+json;charset=UTF-8");
         response.setCharacterEncoding(StandardCharsets.UTF_8.name());
         String json = String.format(
                 "{\"success\":false,\"message\":\"%s\",\"data\":null,\"type\":\"urn:problem-type:%d\",\"title\":\"%s\",\"status\":%d,\"detail\":\"%s\",\"instance\":\"%s\",\"timestamp\":\"%s\",\"error\":\"%s\",\"path\":\"%s\"}",
                 safeMessage, status, title, status, safeMessage, safeInstance, timestamp, title, safeInstance
         );
         response.getWriter().write(json);
+    }
+
+    private String sanitizeForLog(String value) {
+        if (value == null) {
+            return "";
+        }
+        String sanitized = value.replaceAll("[\\r\\n\\t\\f\\u0000-\\u001F\\u007F]+", "_");
+        return sanitized.length() > 100 ? sanitized.substring(0, 100) : sanitized;
     }
 
     private String escapeJson(String input) {

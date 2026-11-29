@@ -65,12 +65,12 @@ public class TicketingReservationController {
             IdempotencyEntry existing = idempotencyCache.get(normalizedKey);
             if (existing != null) {
                 if (!existing.payloadFingerprint.equals(payloadFingerprint)) {
-                    log.warn("Conflicto de idempotencia detectado para Idempotency-Key='{}'", normalizedKey);
+                    log.warn("Conflicto de idempotencia detectado para Idempotency-Key='{}'", sanitizeForLog(normalizedKey));
                     throw new IdempotencyConflictException(
                             "Conflicto de idempotencia: la clave Idempotency-Key ya fue utilizada con parámetros u operación diferentes."
                     );
                 }
-                log.info("Retornando respuesta idempotente cacheada para Idempotency-Key='{}'", normalizedKey);
+                log.info("Retornando respuesta idempotente cacheada para Idempotency-Key='{}'", sanitizeForLog(normalizedKey));
                 return ResponseEntity.ok((ApiResponse<ReservaEntradaResponseDto>) existing.response);
             }
         }
@@ -118,12 +118,12 @@ public class TicketingReservationController {
             IdempotencyEntry existing = idempotencyCache.get(normalizedKey);
             if (existing != null) {
                 if (!existing.payloadFingerprint.equals(payloadFingerprint)) {
-                    log.warn("Conflicto de idempotencia detectado para Idempotency-Key='{}'", normalizedKey);
+                    log.warn("Conflicto de idempotencia detectado para Idempotency-Key='{}'", sanitizeForLog(normalizedKey));
                     throw new IdempotencyConflictException(
                             "Conflicto de idempotencia: la clave Idempotency-Key ya fue utilizada con parámetros u operación diferentes."
                     );
                 }
-                log.info("Retornando respuesta idempotente cacheada para Idempotency-Key='{}'", normalizedKey);
+                log.info("Retornando respuesta idempotente cacheada para Idempotency-Key='{}'", sanitizeForLog(normalizedKey));
                 return ResponseEntity.ok((ApiResponse<LiberacionEntradaResponseDto>) existing.response);
             }
         }
@@ -163,6 +163,14 @@ public class TicketingReservationController {
             );
         }
         return trimmed;
+    }
+
+    private String sanitizeForLog(String value) {
+        if (value == null) {
+            return "";
+        }
+        String sanitized = value.replaceAll("[\\r\\n\\t\\f\\u0000-\\u001F\\u007F]+", "_");
+        return sanitized.length() > 100 ? sanitized.substring(0, 100) : sanitized;
     }
 
     private void evictExpiredIdempotencyEntries() {
